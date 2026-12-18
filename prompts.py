@@ -1189,7 +1189,7 @@ def save_task_files_html(workflow_mode, model_choice, image_path, continent, cou
                          cn_space_features=None, cn_facilities=None,
                          style_ref_correction="", style_analysis_text="", scene_override="",
                          cinematic_enabled=False, cinematic_plan_text="",
-                         panel_submode="再设计", panel_size="", persist=True):
+                         panel_submode="再设计", panel_size="", persist=True, cabinet=None):
     """提示词编排入口(兼容签名,26+ 参数原样保留;golden 快照按 8 元组逐字节回归)。
 
     实际工作由五个阶段函数流水完成:图片预处理 → 翻译推导 → 材质指令 →
@@ -1224,10 +1224,22 @@ def save_task_files_html(workflow_mode, model_choice, image_path, continent, cou
         processed_img=processed_img, msg_prefix=msg_prefix,
     )
     v = {}
-    _derive_translations(p, v)
-    _build_material_instructions(p, v)
-    _compose_prompt(p, v)
-    _derive_pro_prompt(p, v)
+    if '橱柜' in workflow_mode:
+        from .cabinet_prompts import cabinet_prompt
+        settings = cabinet or {}
+        prompt = cabinet_prompt(settings)
+        subject = settings.get('kind', '餐边柜') if settings.get('mode') == '单件家具' else settings.get('scope', '全部柜门与抽面')
+        style = settings.get('style_brief', '') if settings.get('style_source') == '识别' else settings.get('style', '')
+        p.style_type = ('原款家具' if settings.get('mode') == '原款家具换饰面'
+                        else ' · '.join(filter(None, [subject, style[:60]])))
+        p.city = p.country = p.continent = p.property_type = ''
+        v.update(effective_room_type=settings.get('mode', '新建厨房'), glossiness=settings.get('finish', ''),
+                 final_prompt_en=prompt, final_prompt_combined=prompt, final_prompt_en_pro=prompt)
+    else:
+        _derive_translations(p, v)
+        _build_material_instructions(p, v)
+        _compose_prompt(p, v)
+        _derive_pro_prompt(p, v)
     _persist_task_record(p, v)
     return (processed_img, f"{msg_prefix}生成成功！当前模式：{workflow_mode}",
             v['final_prompt_combined'], image_path, json_path, v['record_id'],

@@ -13,6 +13,10 @@ export interface GenerateDraft {
   modelFilter: ModelFilter;
   modelTargets: ModelKey[];
   sdOptions: SDOptions;
+  cabinetSample?: Swatch | null;
+  furnitureOriginal?: Swatch | null;
+  kitchenPhoto?: Swatch | null;
+  furniturePhoto?: Swatch | null;
   floor: Swatch | null;
   refImg: Swatch | null;
   roomImg: Swatch | null;

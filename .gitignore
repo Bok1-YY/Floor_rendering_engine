@@ -32,3 +32,16 @@ engine_config.json
 
 # Windows standalone launcher keeps runtime data here via FLOOR_DATA_DIR.
 data/
+
+# Workstation-only tools, test runs, private CAD inputs and generated assemblies
+/.browser_profiles/
+/.tools/
+/.pt_*/
+/dwg_test/
+/tools/acadsharp_dwg_converter/bin/
+/tools/acadsharp_dwg_converter/obj/
+/tests/datasets/whole_home_geometry/cad_private_regression/cad_real_*.json
+/tests/datasets/whole_home_geometry/cad_private_regression/fixture_manifest.json
+/.pytest_tmp*/
+/assets/clipseg/*.onnx
+/assets/depth_anything_v2/*.onnx

@@ -38,7 +38,7 @@ from .models import (
     JobRecord, new_job, update_job, compute_final_status, add_candidate,
     TaskParams, task_params_to_kwargs, ensure_model_runs, update_model_run,
     add_model_candidate, nav_model_candidate, model_run_current_path,
-    compute_runs_final_status, legacy_filter_from_targets,
+    BANANA_NAMES, MODEL_LABELS, banana_size, compute_runs_final_status, legacy_filter_from_targets,
 )
 from .prompts import save_task_files_html
 from .usage_stats import record_usage
@@ -51,9 +51,9 @@ from .records import (
 from .sd_prompts import compile_sd35_prompt
 from .server_helpers import (
     to_url, result_thumb_url, job_view,
-    require_record_json_path, require_upload_image_path, panel_require_second_image,
+    require_record_json_path, require_upload_image_path, panel_require_second_image, validate_furniture_source,
 )
-from .server_schemas import EditRequest, FreeJobSubmitRequest, JobSubmitRequest, RecordEditRequest
+from .server_schemas import CABINET_PARAM_KEYS, EditRequest, FreeJobSubmitRequest, JobSubmitRequest, RecordEditRequest
 
 router = APIRouter()
 
@@ -137,12 +137,18 @@ async def _generate_one_model(job: JobRecord, model_id, prompt_text, stage_key, 
         except Exception as ex:
             logger.debug(f"写入阶段状态失败 job={job.job_id}: {ex}")
 
+    ims = ((job.retry_ctx or {}).get('output_sizes') or {}).get(stage_key, ims)
+    ims = banana_size(stage_key, ims)
+    run = update_model_run(job, stage_key)
+    run['settings']['resolution'] = ims
     sem = state.model_semaphores[stage_key]
     img = err = provider = None
     try:
         if sem.locked():
             _on_stage('排队中')   # 槽被别的任务占着 → 徽章显示「排队中」
-        async with sem:
+        async with sem, state.image_limit:
+            if should_cancel():
+                return None, "已取消"
             _t0 = time.time()      # 计时从真正开跑算起，不含排队等待
             img, err, provider = await asyncio.to_thread(
                 call_image_generate, api_key, model_id, prompt_text,
@@ -164,7 +170,7 @@ async def _generate_one_model(job: JobRecord, model_id, prompt_text, stage_key, 
         # 图已生成 = 已计费 → 即便随后判定取消也先存盘，避免白花钱（与 webui 同序）
         path = save_api_result_jpg(img, f'{model_name}_API原图', pnp)
         if not path:
-            record_usage(job.workflow_mode, model_name, provider, True, job.operation)
+            record_usage(job.workflow_mode, model_name, provider, True, job.operation, ims)
             return None, '图片已生成，但保存到磁盘失败'
         add_model_candidate(job, stage_key, path)
         update_model_run(job, stage_key, base_path=path)
@@ -276,7 +282,7 @@ async def _generate_one_model(job: JobRecord, model_id, prompt_text, stage_key, 
     # 出图=ok；没出图且非取消=fail（取消不计失败）。provider 用引擎返回的【实际】线路(自动转 Fal 能记对)。
     if img is not None or '取消' not in _err:
         try:
-            record_usage(job.workflow_mode, model_name, provider, img is not None, job.operation)
+            record_usage(job.workflow_mode, model_name, provider, img is not None, job.operation, ims)
         except Exception as ex:
             logger.debug(f"记录用量失败 job={job.job_id}: {ex}")
     update_model_run(job, stage_key, status=('done' if path else 'failed'), error=_err, provider=provider or '')
@@ -312,6 +318,8 @@ async def _generate_sd35_model(job: JobRecord, *, fal_key: str, positive: str, n
                                options: dict, should_cancel):
     """SD3.5 基础图 + AuraSR 交付图；超分失败保留基础图并标 partial。"""
     key = 'sd35'
+    ims = ((job.retry_ctx or {}).get('output_sizes') or {}).get(key, ims)
+    ims = {'1K': '2K', '8K': '4K'}.get(ims, ims)
     ensure_model_runs(job)
     sem = state.model_semaphores[key]
     started = time.time()
@@ -438,8 +446,7 @@ async def _run_job_bg(job: JobRecord, req: 'JobSubmitRequest'):
     generation = state.JOBS.generation
     mf = job.model_filter
     targets = list(job.model_targets or [])
-    run_b2 = 'b2' in targets
-    run_pro = 'pro' in targets
+    bananas = [k for k in targets if k in BANANA_NAMES]
     run_sd = 'sd35' in targets
     p = req.params
     cfg = load_config()
@@ -448,7 +455,7 @@ async def _run_job_bg(job: JobRecord, req: 'JobSubmitRequest'):
     auto_color_active = bool(
         get_auto_color_match_enabled()
         and supports_auto_color_match(p.workflow_mode)
-        and (run_b2 or run_pro)
+        and bool(bananas)
     )
 
     if state.JOBS.is_cancelled(jid, generation):
@@ -483,7 +490,7 @@ async def _run_job_bg(job: JobRecord, req: 'JobSubmitRequest'):
         cinematic_active = bool(
             p.cinematic_enabled
             and supports_cinematic(p.workflow_mode)
-            and (run_b2 or run_pro)
+            and bool(bananas)
         )
         cinematic_direction = ''
         cinematic_meta = {}
@@ -554,10 +561,10 @@ async def _run_job_bg(job: JobRecord, req: 'JobSubmitRequest'):
             sref = (req.ref_path or None) if is_ref_mode else None
         # 圆弧倒角(任意拼法)：自动附内置倒角参考图（只供模型抄板边圆弧形状）；B2/Pro 同带。
         _is_pressed_bevel = ('圆弧倒角' in _seam_v and '无缝' not in _seam_v)
-        bevel_ref = get_bevel_ref_image() if _is_pressed_bevel else None
+        bevel_ref = get_bevel_ref_image() if _is_pressed_bevel and '橱柜' not in p.workflow_mode else None
 
         # 存生成上下文，供「重试」只重跑未成图的模型（持久化时 api_key 会被剥除）
-        job.retry_ctx = dict(api_key=api_key, pnp=pnp, cpt=cpt, cpt_pro=cpt_pro,
+        job.retry_ctx = dict(output_sizes=p.output_sizes, api_key=api_key, pnp=pnp, cpt=cpt, cpt_pro=cpt_pro,
                              sd_positive=(sd_bundle.positive if sd_bundle else ''),
                              sd_negative=(sd_bundle.negative if sd_bundle else ''),
                              sd_options=req.sd_options.model_dump(),
@@ -575,7 +582,7 @@ async def _run_job_bg(job: JobRecord, req: 'JobSubmitRequest'):
                 sd_options=req.sd_options.model_dump() if run_sd else None,
                 cinematic_plan=(cinematic_meta if cinematic_active else None),
                 cinematic_error=cinematic_error,
-                params=p.model_dump()))
+                params=p.model_dump(include=CABINET_PARAM_KEYS if '橱柜' in p.workflow_mode else None)))
         except Exception as ex:
             logger.warning(f"[API任务] gen_context 写入失败 job={jid}: {ex}")
 
@@ -595,10 +602,9 @@ async def _run_job_bg(job: JobRecord, req: 'JobSubmitRequest'):
                                        auto_color_match=auto_color_active)
 
         tasks = []
-        if run_b2:
-            tasks.append(('b2', _gen_one(GEMINI_MODEL_MAP['Nano Banana 2'], cpt, 'b2', 'Nano Banana 2')))
-        if run_pro:
-            tasks.append(('pro', _gen_one(GEMINI_MODEL_MAP['Nano Banana Pro'], cpt_pro, 'pro', 'Nano Banana Pro')))
+        for key in bananas:
+            name = BANANA_NAMES[key]
+            tasks.append((key, _gen_one(GEMINI_MODEL_MAP[name], cpt if key == 'b2' else cpt_pro, key, name)))
         if run_sd and sd_bundle:
             tasks.append(('sd35', _generate_sd35_model(
                 job, fal_key=fal_key, positive=sd_bundle.positive, negative=sd_bundle.negative,
@@ -667,9 +673,9 @@ async def _run_free_job_bg(job: JobRecord, req: 'FreeJobSubmitRequest'):
         primary = req.image_paths[0]
         jpt, rid = await asyncio.to_thread(
             create_free_generation_record, primary, req.prompt, req.image_paths,
-            targets, req.aspect_ratio, req.resolution)
+            targets, req.aspect_ratio, req.resolution, req.output_sizes)
         job.retry_ctx = dict(
-            api_key=api_key, pnp=primary, cpt=req.prompt, cpt_pro=req.prompt,
+            output_sizes=req.output_sizes, api_key=api_key, pnp=primary, cpt=req.prompt, cpt_pro=req.prompt,
             ims=req.resolution, ar=req.aspect_ratio, rp=None, sref=None, bevel_ref=None,
             input_image_paths=list(req.image_paths), jpt=jpt, rid=rid,
             model_filter=job.model_filter, model_targets=targets,
@@ -690,10 +696,9 @@ async def _run_free_job_bg(job: JobRecord, req: 'FreeJobSubmitRequest'):
                 should_cancel=should_cancel, input_image_paths=list(req.image_paths))
 
         tasks = []
-        if 'b2' in targets:
-            tasks.append(('b2', gen_one(GEMINI_MODEL_MAP['Nano Banana 2'], 'b2', 'Nano Banana 2')))
-        if 'pro' in targets:
-            tasks.append(('pro', gen_one(GEMINI_MODEL_MAP['Nano Banana Pro'], 'pro', 'Nano Banana Pro')))
+        for key in targets:
+            name = BANANA_NAMES[key]
+            tasks.append((key, gen_one(GEMINI_MODEL_MAP[name], key, name)))
         results = await asyncio.gather(*[c for _, c in tasks], return_exceptions=True)
         errors = []
         for (key, _), result in zip(tasks, results):
@@ -734,10 +739,10 @@ async def _retry_bg(job: JobRecord):
     api_key = (ctx.get('api_key') or '').strip() or load_config().get('gemini_api_key', '').strip()
     fal_key = (load_config().get('fal_api_key') or '').strip()
     targets = list(ctx.get('model_targets') or job.model_targets)
-    need_b2 = 'b2' in targets and not (job.b2_path and os.path.exists(str(job.b2_path)))
-    need_pro = 'pro' in targets and not (job.pro_path and os.path.exists(str(job.pro_path)))
+    missing = [k for k in targets if k in BANANA_NAMES
+               and not os.path.isfile(model_run_current_path(job, k))]
     need_sd = 'sd35' in targets and not model_run_current_path(job, 'sd35')
-    if not (need_b2 or need_pro or need_sd):
+    if not (missing or need_sd):
         update_job(job, status=compute_runs_final_status(job), operation='retry', operation_status='done')
         state.JOBS.persist()
         return
@@ -758,10 +763,10 @@ async def _retry_bg(job: JobRecord):
                                        auto_color_match=bool(ctx.get('auto_color_match', False)))
 
         tasks = []
-        if need_b2:
-            tasks.append(('b2', _retry_one(GEMINI_MODEL_MAP['Nano Banana 2'], ctx['cpt'], 'b2', 'Nano Banana 2')))
-        if need_pro:
-            tasks.append(('pro', _retry_one(GEMINI_MODEL_MAP['Nano Banana Pro'], ctx['cpt_pro'], 'pro', 'Nano Banana Pro')))
+        for key in missing:
+            name = BANANA_NAMES[key]
+            prompt = ctx['cpt' if key == 'b2' else 'cpt_pro']
+            tasks.append((key, _retry_one(GEMINI_MODEL_MAP[name], prompt, key, name)))
         if need_sd:
             tasks.append(('sd35', _generate_sd35_model(
                 job, fal_key=fal_key, positive=ctx.get('sd_positive', ''), negative=ctx.get('sd_negative', ''),
@@ -844,13 +849,13 @@ async def _retry_sd_upscale_bg(job: JobRecord):
 
 
 async def _edit_bg(job: JobRecord, *, api_key, instruction, model_id, model_label,
-                   preserve, image_size, color_match=False):
+                   preserve, image_size, color_match=False, source_path=None, target='pro', task='edit'):
     """对 job 现有 Pro(或 B2)成图做一次图生图编辑/磨缝（移植 webui._polish_pro 去 UI）。
     color_match=True 时把结果色彩对齐回原图（磨缝消偏色）；自定义编辑保留模型输出色彩。"""
     jid = job.job_id
     generation = state.JOBS.generation
-    src_path = job.pro_path or job.b2_path
-    base_status = compute_final_status(job.model_filter, job.b2_path, job.pro_path)
+    src_path = source_path or job.pro_path or job.b2_path
+    base_status = compute_runs_final_status(job)
     if not src_path or not os.path.exists(str(src_path)):
         update_job(job, status=base_status, operation_status='failed',
                    operation_error='没有可编辑的成图', pro_polishing=False, pro_stage='')
@@ -872,12 +877,14 @@ async def _edit_bg(job: JobRecord, *, api_key, instruction, model_id, model_labe
         src_pil.convert('RGB').save(buf, format='JPEG', quality=95)
         b64 = base64.b64encode(buf.getvalue()).decode()
         ar = infer_aspect_ratio_from_b64(b64)
-        if state.model_semaphores['pro'].locked():
+        engine_key = next(k for k, name in BANANA_NAMES.items() if GEMINI_MODEL_MAP[name] == model_id)
+        if state.model_semaphores[engine_key].locked():
             _on_stage('排队中')
-        async with state.model_semaphores['pro']:
+        async with state.model_semaphores[engine_key], state.image_limit:
             out, err = await asyncio.to_thread(
                 call_gemini_edit, api_key, model_id, instruction, b64,
-                image_size, ar, preserve, _on_stage, lambda: state.JOBS.is_cancelled(jid, generation))
+                image_size, ar, preserve, _on_stage, lambda: state.JOBS.is_cancelled(jid, generation),
+                **({'task': task} if task != 'edit' else {}))
         if out is None:
             record_usage(job.workflow_mode, model_label, 'google', False, job.operation)
             update_job(job, status=base_status, operation_status='failed', operation_error=f'编辑失败：{err}')
@@ -887,20 +894,25 @@ async def _edit_bg(job: JobRecord, *, api_key, instruction, model_id, model_labe
                 out = await asyncio.to_thread(match_color_to_reference, out, src_pil)
             except Exception as ex:
                 logger.warning(f"[编辑] 色彩对齐失败(用未对齐图) job={jid}: {ex}")
-        ppath = save_api_result_jpg(out, model_label, job.png_path or src_path)
+        if task == 'cutout' and ('A' not in out.getbands() or out.getchannel('A').getextrema() == (255, 255)):
+            record_usage(job.workflow_mode, model_label, 'google', True, job.operation)
+            update_job(job, status=base_status, operation_status='failed', operation_error='模型未返回透明图层，请检查模型支持情况')
+            return
+        save_result = save_api_result_png if task != 'edit' else save_api_result_jpg
+        ppath = save_result(out, model_label, job.png_path or src_path)
         if not ppath:
             record_usage(job.workflow_mode, model_label, 'google', False, job.operation)
             update_job(job, status=base_status, operation_status='failed', operation_error='编辑结果保存失败')
             return
-        add_candidate(job, 'pro', ppath)   # 结果并入 Pro 候选，‹n/N› 可切回原图对比
+        add_model_candidate(job, target, ppath, {'model': model_label, 'resolution': banana_size(target, image_size)})
         record_usage(job.workflow_mode, model_label, 'google', True, job.operation)
         if job.json_path and job.record_id:
             try:
                 await asyncio.to_thread(api_write_to_record, out, model_label, job.json_path, job.record_id, ppath)
             except Exception as ex:
                 logger.warning(f"[编辑] 写记录失败 job={jid}: {ex}")
-        update_job(job, status=compute_final_status(job.model_filter, job.b2_path, ppath),
-                   pro_path=ppath, operation_status='done', operation_error='')
+        update_job(job, status=compute_runs_final_status(job),
+                   operation_status='done', operation_error='')
         logger.info(f"[API编辑] 完成 job={jid}, label={model_label}, path={ppath}")
     except Exception as e:
         logger.exception(f"[API编辑] 异常 job={jid}")
@@ -913,16 +925,33 @@ async def _edit_bg(job: JobRecord, *, api_key, instruction, model_id, model_labe
 
 
 # ── 任务：提交 / 列表 / 详情 / SSE / 取消 / 重试 ──
+def _validate_banana_route(targets, api_key, cfg):
+    names = [BANANA_NAMES[k] for k in targets if k in BANANA_NAMES]
+    if not names:
+        return
+    if get_image_provider() == 'fal':
+        from .config import FAL_MODEL_MAP
+        custom = cfg.get('fal_model_map')
+        custom = custom if isinstance(custom, dict) else {}
+        missing = [n for n in names if not (custom.get(GEMINI_MODEL_MAP[n])
+                                            or FAL_MODEL_MAP.get(GEMINI_MODEL_MAP[n]))]
+        if missing:
+            raise HTTPException(400, '、'.join(missing) + ' 未配置 Fal 端点，请在设置中切换到 Google 直连')
+        if not (cfg.get('fal_api_key') or '').strip():
+            raise HTTPException(400, '缺少 Fal API Key')
+    elif not ((api_key or '').strip() or (cfg.get('gemini_api_key') or '').strip()):
+        raise HTTPException(400, '所选 Nano Banana 模型缺少 Gemini API Key')
+
+
 @router.post('/api/jobs')
 async def create_job(req: JobSubmitRequest):
     if '自由创作' in (req.params.workflow_mode or ''):
         raise HTTPException(422, '自由创作请使用 /api/jobs/free')
     cfg = load_config()
-    targets = list(req.model_targets or ({'b2': ['b2'], 'pro': ['pro'], 'both': ['b2', 'pro']}[req.model_filter]))
+    targets = list(req.model_targets if req.model_targets is not None else ({'b2': ['b2'], 'pro': ['pro'], 'both': ['b2', 'pro']}[req.model_filter]))
     if not targets or len(targets) != len(set(targets)):
         raise HTTPException(422, 'model_targets 至少选择一个且不可重复')
-    if any(k in targets for k in ('b2', 'pro')) and not ((req.api_key or '').strip() or cfg.get('gemini_api_key', '').strip()):
-        raise HTTPException(400, '所选 B2/Pro 缺少 Gemini API Key')
+    _validate_banana_route(targets, req.api_key, cfg)
     if 'sd35' in targets:
         if not bool(cfg.get('sd_enabled', False)):
             raise HTTPException(400, 'SD 3.5 实验模型尚未在设置中启用')
@@ -930,13 +959,25 @@ async def create_job(req: JobSubmitRequest):
             raise HTTPException(400, '所选 SD 3.5 缺少 Fal API Key')
         if '纯效果图' not in (req.params.workflow_mode or ''):
             raise HTTPException(422, 'SD 3.5 首期仅支持纯效果图工作流')
-    req.image_path = require_upload_image_path(req.image_path, '地板图', required=True)
+    cabinet_mode = '橱柜' in req.params.workflow_mode
+    if cabinet_mode:
+        panel_require_second_image(req)
+    req.image_path = require_upload_image_path(req.image_path, '饰面小样' if cabinet_mode else '地板图', required=True)
+    if req.params.film_path:
+        req.params.film_path = require_upload_image_path(req.params.film_path, '原厂彩膜') or ''
     req.room_path = require_upload_image_path(req.room_path, '房间图')
     req.ref_path = require_upload_image_path(req.ref_path, '参照图')
-    panel_require_second_image(req)
-    labels = {'b2': 'B2', 'pro': 'Pro', 'sd35': 'SD3.5'}
+    if cabinet_mode:
+        validate_furniture_source(req)
+    else:
+        panel_require_second_image(req)
+    labels = MODEL_LABELS
     label = '[' + '+'.join(labels[k] for k in targets) + ']'
     room_disp = req.params.cn_room_type if req.params.cn_mode else req.params.room_type
+    if '橱柜' in req.params.workflow_mode:
+        room_disp = req.params.cabinet.get('mode', '新建厨房')
+        if room_disp == '单件家具':
+            room_disp += ' · ' + req.params.cabinet.get('kind', '餐边柜')
     dname = f"{os.path.splitext(os.path.basename(req.image_path))[0]} · {room_disp} {label}"
     legacy_filter = legacy_filter_from_targets(targets)
     job = new_job(dname, time.strftime('%H:%M:%S'), legacy_filter)
@@ -954,15 +995,14 @@ async def create_free_job(req: FreeJobSubmitRequest):
     targets = list(req.model_targets)
     if not targets or len(targets) != len(set(targets)):
         raise HTTPException(422, 'model_targets 至少选择一个且不可重复')
-    if not ((req.api_key or '').strip() or cfg.get('gemini_api_key', '').strip()):
-        raise HTTPException(400, '所选 B2/Pro 缺少 Gemini API Key')
+    _validate_banana_route(targets, req.api_key, cfg)
     req.image_paths = [
         require_upload_image_path(path, f'Slot {index}', required=True)
         for index, path in enumerate(req.image_paths, start=1)
     ]
     if len(req.image_paths) != len(set(req.image_paths)):
         raise HTTPException(422, '自由创作的图片槽不可重复')
-    labels = {'b2': 'B2', 'pro': 'Pro'}
+    labels = MODEL_LABELS
     label = '[' + '+'.join(labels[key] for key in targets) + ']'
     primary_name = os.path.splitext(os.path.basename(req.image_paths[0]))[0]
     job = new_job(f'{primary_name} · 自由创作 {label}', time.strftime('%H:%M:%S'),
@@ -1028,10 +1068,13 @@ def cancel_job(jid: str):
 
 
 @router.post('/api/jobs/cancel-all')
-def cancel_all():
-    state.JOBS.bump_generation()
+def cancel_all(cabinet: bool = False):
+    if not cabinet:
+        state.JOBS.bump_generation()
     n = 0
     for job in state.JOBS.snapshot():
+        if cabinet and '橱柜' not in job.workflow_mode:
+            continue
         if job.status in ('queued', 'running') or job.operation_status == 'running':
             state.JOBS.request_cancel(job.job_id)
             n += 1
@@ -1039,13 +1082,14 @@ def cancel_all():
 
 
 @router.post('/api/jobs/clear-completed')
-def clear_completed():
+def clear_completed(cabinet: bool = False):
     """清掉「完成」状态的任务卡（保留 部分/失败 供逐卡删/重试）。改注册表后落盘，
     否则前端 2.5s 轮询或重启会把它们读回来。只清队列列表，不动出图文件与「记录」。"""
     removed = 0
     with state.JOBS.locked() as entries:
         victims = [jid for jid, job in entries.items()
-                   if job.status == 'done' and job.operation_status != 'running' and not job.pro_polishing]
+                   if (not cabinet or '橱柜' in job.workflow_mode)
+                   and job.status == 'done' and job.operation_status != 'running' and not job.pro_polishing]
         for jid in victims:
             del entries[jid]
             state.JOBS.clear_cancelled(jid)
@@ -1114,8 +1158,12 @@ def job_result(jid: str, model: str = 'pro', idx: int = -1):
         raise HTTPException(404, 'no result for this model')
     requested = int(run.get('index') or 0) if idx < 0 else idx
     i, total, path = nav_model_candidate(job, model, requested)
+    candidate_meta = list(run.get('candidate_meta') or [])
+    metadata = (candidate_meta[i] if i < len(candidate_meta)
+                and isinstance(candidate_meta[i], dict) else {})
     return {'model': model, 'idx': i, 'total': total,
-            'url': to_url(path), 'thumb': result_thumb_url(path)}
+            'url': to_url(path), 'thumb': result_thumb_url(path),
+            'metadata': dict(metadata)}
 
 
 # ── 编辑 / 磨缝（对 job 现有成图）──
@@ -1124,6 +1172,8 @@ async def polish_job(jid: str):
     job = state.JOBS.get(jid)
     if not job:
         raise HTTPException(404, 'job not found')
+    if '橱柜' in job.workflow_mode:
+        raise HTTPException(400, '该工作流不支持磨缝')
     if not job.pro_path or not os.path.exists(str(job.pro_path)):
         raise HTTPException(400, '没有可磨缝的 Pro 图')
     if job.status in ('queued', 'running') or job.pro_polishing or job.operation_status == 'running':
@@ -1152,13 +1202,28 @@ async def edit_job(jid: str, req: EditRequest):
     if not api_key:
         raise HTTPException(400, '缺少 API Key')
     model_id = GEMINI_MODEL_MAP.get(req.model_choice, GEMINI_MODEL_MAP['Nano Banana Pro'])
+    if req.task != 'edit' and (req.model_choice != 'Nano Banana 3' or not req.source_model):
+        raise HTTPException(400, '高清放大和提取图层需指定原图并使用 Nano Banana 3')
+    if req.task == 'upscale' and req.image_size not in ('2K', '4K', '8K'):
+        raise HTTPException(400, '放大目标仅支持 2K、4K、8K')
+    source_path = None
+    if req.source_model:
+        ensure_model_runs(job)
+        run = job.model_runs.get(req.source_model, {})
+        index = req.source_index if req.source_index is not None else run.get('index', 0)
+        paths = run.get('paths', [])
+        if index >= len(paths) or not os.path.isfile(paths[index]):
+            raise HTTPException(400, '原图已失效，请重新选择候选图')
+        source_path = paths[index]
     # 回执前预置 active 状态（镜像 _edit_bg 开场），前端据此即刻开 SSE
     update_job(job, started_at=time.time(), pro_polishing=True, pro_stage='',
                operation='edit', operation_status='running', operation_error='')
     state.spawn(_edit_bg(
         job, api_key=api_key, instruction=req.instruction, model_id=model_id,
-        model_label=f'{req.model_choice} 二改', preserve=req.preserve_floor_geometry,
-        image_size=req.image_size, color_match=req.color_match))
+        task=req.task, source_path=source_path, target=next(k for k, name in BANANA_NAMES.items() if name == req.model_choice),
+        model_label=req.model_choice + {'edit': ' 二改', 'upscale': ' 高清放大', 'cutout': ' 透明图层'}[req.task],
+        preserve=req.preserve_floor_geometry, image_size=req.image_size,
+        color_match=req.color_match and req.task == 'edit'))
     return job_view(job)
 
 # ============================================================
@@ -1185,10 +1250,11 @@ async def _regen_once(job: JobRecord):
                                    auto_color_match=bool(ctx.get('auto_color_match', False)))
 
     tasks = []
-    if 'b2' in targets:
-        tasks.append(('b2', gen_one(GEMINI_MODEL_MAP['Nano Banana 2'], ctx['cpt'], 'b2', 'Nano Banana 2')))
-    if 'pro' in targets:
-        tasks.append(('pro', gen_one(GEMINI_MODEL_MAP['Nano Banana Pro'], ctx['cpt_pro'], 'pro', 'Nano Banana Pro')))
+    for key in targets:
+        if key in BANANA_NAMES:
+            name = BANANA_NAMES[key]
+            prompt = ctx['cpt' if key == 'b2' else 'cpt_pro']
+            tasks.append((key, gen_one(GEMINI_MODEL_MAP[name], prompt, key, name)))
     if 'sd35' in targets:
         sd_options = dict(ctx.get('sd_options') or {})
         sd_options['seed'] = None  # 重抽必须产生新 seed；retry 才复用原 seed
@@ -1260,9 +1326,10 @@ async def _record_edit_bg(job: JobRecord, *, src_pil, api_key, instruction, mode
         src_pil.convert('RGB').save(buf, format='JPEG', quality=95)
         b64 = base64.b64encode(buf.getvalue()).decode()
         ar = infer_aspect_ratio_from_b64(b64)
-        if state.model_semaphores['pro'].locked():
+        engine_key = next(k for k, name in BANANA_NAMES.items() if GEMINI_MODEL_MAP[name] == model_id)
+        if state.model_semaphores[engine_key].locked():
             _on_stage('排队中')
-        async with state.model_semaphores['pro']:
+        async with state.model_semaphores[engine_key], state.image_limit:
             out, err = await asyncio.to_thread(
                 call_gemini_edit, api_key, model_id, instruction, b64,
                 image_size, ar, preserve, _on_stage, lambda: state.JOBS.is_cancelled(jid, generation))
@@ -1281,14 +1348,14 @@ async def _record_edit_bg(job: JobRecord, *, src_pil, api_key, instruction, mode
             record_usage(job.workflow_mode, model_label, 'google', False, 'record_edit')
             update_job(job, status='failed', error='二改结果保存失败', operation_status='failed', operation_error='二改结果保存失败')
             return
-        add_candidate(job, 'pro', ppath)
+        add_model_candidate(job, job.model_targets[0], ppath)
         record_usage(job.workflow_mode, model_label, 'google', True, 'record_edit')
         try:
             await asyncio.to_thread(append_edited_result_to_record, json_path, record_id,
                                     source_ref, out, instruction, model_label, ppath)
         except Exception as ex:
             logger.warning(f"[记录二改] 写记录失败 job={jid}: {ex}")
-        update_job(job, status='done', pro_path=ppath, operation_status='done', operation_error='')
+        update_job(job, status='done', operation_status='done', operation_error='')
         logger.info(f"[记录二改] 完成 job={jid}, record={record_id}, path={ppath}")
     except Exception as e:
         logger.exception(f"[记录二改] 异常 job={jid}")
@@ -1328,6 +1395,11 @@ async def record_edit(req: RecordEditRequest):
     rec = next((r for r in recs if r.get('id') == req.record_id), None)
     if not rec:
         raise HTTPException(404, '未找到记录')
+    if rec.get('immutable_audit'):
+        raise HTTPException(409, {
+            'code': 'immutable_audit_record',
+            'message': '全景门禁审计记录不能从通用历史页发起二改',
+        })
     results = rec.get('results', [])
     res = next((item for item in results if item.get('result_id') == req.result_id), None)
     if res is None:
@@ -1348,6 +1420,8 @@ async def record_edit(req: RecordEditRequest):
 
     material = os.path.basename(json_path).replace('_记录.json', '')
     job = new_job(f'二改 · {material}', time.strftime('%H:%M:%S'), 'pro')
+    job.model_targets = [next(k for k, name in BANANA_NAMES.items() if name == req.model_choice)]
+    job.model_filter = legacy_filter_from_targets(job.model_targets)
     job.workflow_mode = rec.get('workflow_mode', '')
     job.json_path = json_path
     job.record_id = req.record_id

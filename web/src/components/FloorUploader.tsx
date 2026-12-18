@@ -16,9 +16,10 @@ export interface FloorUploaderHandle {
 export const FloorUploader = forwardRef<FloorUploaderHandle, {
   value: Swatch | null;
   onPick: (s: Swatch) => void;
+  cabinet?: boolean;
   tone?: string;
   onClear?: () => void;
-}>(function FloorUploader({ value, onPick, tone, onClear }, ref) {
+}>(function FloorUploader({ value, onPick, tone, onClear, cabinet }, ref) {
   const [recent, setRecent] = useState<Swatch[]>([]);
   const [busy, setBusy] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -31,11 +32,11 @@ export const FloorUploader = forwardRef<FloorUploaderHandle, {
 
   function openMore() {
     setMoreOpen(true);
-    api.recentSwatches(200).then(setMore).catch(() => {});
+    api.recentSwatches(200, cabinet).then(setMore).catch(() => {});
   }
 
   const loadRecent = () =>
-    api.recentSwatches(18).then(setRecent).catch(() => {});
+    api.recentSwatches(18, cabinet).then(setRecent).catch(() => {});
   useEffect(() => {
     loadRecent();
   }, []);
@@ -43,9 +44,9 @@ export const FloorUploader = forwardRef<FloorUploaderHandle, {
   async function handleFile(file: File) {
     setBusy(true);
     try {
-      const s = await api.uploadFloor(file);
+      const s = await (cabinet ? api.uploadCabinet : api.uploadFloor)(file);
       onPick(s);
-      toast.success("地板图已上传");
+      toast.success(cabinet ? "饰面小样已上传" : "地板图已上传");
       loadRecent();
     } catch (e) {
       toast.error("上传失败：" + (e as Error).message);
@@ -84,10 +85,10 @@ export const FloorUploader = forwardRef<FloorUploaderHandle, {
             <path d="M12 3v13M7.5 7.5L12 3l4.5 4.5" />
           </svg>
           <div className="text-[13.5px] font-bold text-foreground">
-            {busy ? "上传中…" : "点击或拖拽上传地板小样"}
+            {busy ? "上传中…" : cabinet ? "点击或拖拽上传家具饰面小样" : "点击或拖拽上传地板小样"}
           </div>
           <div className="text-[11.5px] text-muted-foreground">
-            支持 JPG / PNG · 上传后自动识别色调并推荐配方
+            {cabinet ? "支持 JPG / PNG · 用于还原饰面花色与纹理" : "支持 JPG / PNG · 上传后自动识别色调并推荐配方"}
           </div>
         </div>
       ) : (
@@ -102,7 +103,7 @@ export const FloorUploader = forwardRef<FloorUploaderHandle, {
               {value.name}
             </div>
             <div className="mt-[3px] truncate text-[11.5px] text-muted-foreground">
-              {tone ? `识色：${cleanLabel(tone.split(" (")[0])}` : "已选地板 · 等待识色"}
+              {cabinet ? "家具饰面小样" : tone ? `识色：${cleanLabel(tone.split(" (")[0])}` : "已选地板 · 等待识色"}
             </div>
           </div>
           <button

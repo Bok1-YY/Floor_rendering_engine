@@ -65,7 +65,7 @@ def test_comfyui_provider_overrides_models(monkeypatch):
 def test_remove_model_table_covers_all_choices():
     """INPAINT_REMOVE_MODELS 的每个键都必须有明确的分派归宿（eraser 表 / 专属分支 / flux 退路），
     否则分派会静默退回 flux-fill（配置项形同虚设）。"""
-    dedicated = {"flux-fill", "qwen-inpaint", "gemini-mark"}
+    dedicated = {"flux-fill", "qwen-inpaint", "gemini-mark", "banana-mask"}
     for key in config_mod.INPAINT_REMOVE_MODELS:
         assert key in api_mod._FAL_ERASER_MODELS or key in dedicated
 

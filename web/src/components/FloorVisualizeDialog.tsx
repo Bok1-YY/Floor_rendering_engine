@@ -15,7 +15,7 @@ import { CompareSlider } from "@/components/CompareSlider";
 import { cn } from "@/lib/utils";
 
 export type FloorVisualizeTarget =
-  | { kind: "job"; jobId: string; stage: "b2" | "pro" | "sd35"; imageRel: string }
+  | { kind: "job"; jobId: string; stage: import("@/lib/types").ModelKey; imageRel: string }
   | { kind: "record"; jsonPath: string; recordId: string; resultId: string }
   | { kind: "room"; roomPath: string };
 

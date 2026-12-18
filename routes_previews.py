@@ -13,7 +13,7 @@ from .models import TaskParams, task_params_to_kwargs
 from .prompts import save_task_files_html
 from .records import save_api_result_jpg
 from .usage_stats import record_usage
-from .server_helpers import to_url, result_thumb_url, require_upload_image_path, panel_require_second_image
+from .server_helpers import to_url, result_thumb_url, require_upload_image_path, panel_require_second_image, validate_furniture_source
 from .server_schemas import PreviewRequest
 
 router = APIRouter()
@@ -61,7 +61,7 @@ async def _preview_bg(pid: str, req: 'PreviewRequest'):
             sref = (req.ref_path or None) if is_ref_mode else None
         _seam_v = p.seam_type or ''
         _is_pressed_bevel = ('圆弧倒角' in _seam_v and '无缝' not in _seam_v)
-        bevel_ref = get_bevel_ref_image() if _is_pressed_bevel else None
+        bevel_ref = get_bevel_ref_image() if _is_pressed_bevel and '橱柜' not in p.workflow_mode else None
         if should_cancel():
             _set(status='failed', error='已取消', stage=''); return
         # Lite 只出 1K、且不在 Fal → 直接调 Google 直连函数，绕过 call_image_generate 的 provider 路由/转 Fal
@@ -91,10 +91,16 @@ async def create_preview(req: PreviewRequest):
         raise HTTPException(422, '自由创作首版不支持快速预览')
     if not ((req.api_key or '').strip() or load_config().get('gemini_api_key', '').strip()):
         raise HTTPException(400, '缺少 API Key')
-    req.image_path = require_upload_image_path(req.image_path, '地板图', required=True)
+    cabinet_mode = '橱柜' in req.params.workflow_mode
+    if cabinet_mode:
+        panel_require_second_image(req)
+    req.image_path = require_upload_image_path(req.image_path, '饰面小样' if cabinet_mode else '地板图', required=True)
     req.room_path = require_upload_image_path(req.room_path, '房间图')
     req.ref_path = require_upload_image_path(req.ref_path, '参照图')
-    panel_require_second_image(req)
+    if cabinet_mode:
+        validate_furniture_source(req)
+    else:
+        panel_require_second_image(req)
     pid = f'pv_{uuid.uuid4().hex}'
     state.PREVIEWS.add(pid, {'status': 'running', 'stage': '', 'url': '', 'thumb': '', 'error': '', 'ts': time.time()})
     state.spawn(_preview_bg(pid, req))   # 秒回 pid，前端轮询 /api/preview/{pid}

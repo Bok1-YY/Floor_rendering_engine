@@ -9,24 +9,28 @@ import asyncio
 import os
 from typing import Optional
 
-from .config import MAIN_OUTPUT_DIR, logger
-from .models import JobRecord
+from .config import MAIN_OUTPUT_DIR, logger, load_config
+from .models import BANANA_NAMES, JobRecord
 from .records import persist_jobs
 from .task_registry import TaskRegistry
 
 # ── 并发槽/锁(在 lifespan 里、于本服务事件循环上创建;绝不在 import 期建,否则绑错 loop)──
 # 每个模型最多 max_concurrent_per_model(默认 1) 个进行中任务;B2 / Pro 各一把信号量。
 model_semaphores: dict = {}
+image_limit = asyncio.Semaphore(3)
 # prep 串行锁:save_task_files_html 按小样路径派生 png/json 输出路径,同图并发首处理会抢写同一 png。
 task_prep_lock: Optional[asyncio.Lock] = None
 
 
 def init_runtime(concurrency_limit: int) -> None:
     """lifespan 启动钩子调用:创建按模型信号量与 prep 锁(必须绑定服务事件循环)。"""
-    global model_semaphores, task_prep_lock
-    model_semaphores = {key: asyncio.Semaphore(concurrency_limit) for key in ('b2', 'pro', 'sd35')}
+    global model_semaphores, task_prep_lock, image_limit
+    image_limit = asyncio.Semaphore(max(1, int(load_config().get("max_image_jobs") or 3)))
+    model_semaphores = {key: asyncio.Semaphore(concurrency_limit) for key in (*BANANA_NAMES, 'sd35')}
     # 生成式修补独立信号量(恒 1):修补与主生成互不阻塞、也不占 b2/pro 槽
     model_semaphores['inpaint'] = asyncio.Semaphore(1)
+    # 3840x1920 GPT Image 2 全景为付费重任务；串行并与主生图槽隔离。
+    model_semaphores['vr360'] = asyncio.Semaphore(1)
     task_prep_lock = asyncio.Lock()
 
 

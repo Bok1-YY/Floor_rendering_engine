@@ -26,10 +26,12 @@ const short = (s: string) => cleanLabel(s.split(" (")[0]);
 
 const WF_SUB: Record<string, string> = {
   纯效果图: "用地板小样直接生成全新空间",
+  球面效果图: "同球心六面图集直出，再确定性合成 360° VR",
   参照模式: "按参照图的风格与氛围生成",
   宠物友好: "画面中加入宠物生活场景",
   地板替换: "保留原图空间，仅替换原地面",
   Omakase: "AI 代笔场景，配置精简",
+  橱柜模式: "饰面小样决定花色与纹理，家具风格决定造型与细节",
   墙板模式: "护墙板/木饰面：再设计 / 替换 / 原创",
   自由创作: "自己写完整指令，按顺序上传 1–3 张图",
 };
@@ -140,10 +142,11 @@ function ImageUpload({
     <div className="flex items-center gap-2.5">
       <button
         type="button"
+        disabled={busy}
         onClick={() => ref.current?.click()}
         className="h-9 rounded-[9px] border border-border bg-card px-3 text-[12.5px] font-semibold text-secondary-foreground hover:bg-accent"
       >
-        {busy ? "上传中…" : value ? "重新上传" : buttonLabel}
+        {busy ? "上传中…" : value ? (buttonLabel.includes("家具") ? "更换家具图" : "重新上传") : buttonLabel}
       </button>
       <input
         ref={ref}
@@ -175,6 +178,7 @@ export function ParamsForm({
   onRefPick,
   roomValue,
   onRoomPick,
+  furniturePhoto, onFurniturePhoto, recognizeStyle, styleBusy,
   freePrompt,
   freeImages,
   onFreePrompt,
@@ -185,6 +189,10 @@ export function ParamsForm({
   onParams: (patch: Partial<GenParams>) => void;
   refValue: Swatch | null;
   onRefPick: (s: Swatch) => void;
+  furniturePhoto: Swatch | null;
+  onFurniturePhoto: (s: Swatch | null) => void;
+  recognizeStyle: () => void;
+  styleBusy: boolean;
   roomValue: Swatch | null;
   onRoomPick: (s: Swatch) => void;
   freePrompt: string;
@@ -197,9 +205,18 @@ export function ParamsForm({
   const isReplace = params.workflow_mode.includes("地板替换");
   const isPet = params.workflow_mode.includes("宠物友好");
   const isOmakase = params.workflow_mode.includes("Omakase");
+  const isCabinet = params.workflow_mode.includes("橱柜");
+  const cabinet = params.cabinet ?? {};
+  const patchCabinet = (key: string, value: string) => onParams({ cabinet: { ...cabinet, [key]: value } });
+  const [switching, setSwitching] = useState(false);
+  const furniture = cabinet.mode === "单件家具";
+  const recognized = cabinet.style_source === "识别";
+  const resurfacing = cabinet.mode === "原款家具换饰面";
+  const replacing = cabinet.mode === "原图换饰面";
   const isPanel = params.workflow_mode.includes("墙板");
   const isFree = params.workflow_mode.includes("自由创作");
   const isPure = params.workflow_mode.includes("纯效果图");
+  const isSphere = params.workflow_mode.includes("球面效果图");
   const supportsCinematic = isPure || isPet || isRef || isOmakase;
   const panelSub = params.panel_submode || "再设计";
   const isPanelScene = isPanel && !panelSub.includes("替换"); // 再设计/纯原创：暴露场景控件；替换保留原图
@@ -278,7 +295,11 @@ export function ParamsForm({
     <div>
       {/* ── 工作流 ── */}
       <div className="flex flex-wrap gap-[7px]">
-        {options.workflow_modes.map((m) => {
+        {isCabinet && !switching && <button type="button" onClick={() => setSwitching(true)}
+          className="flex w-full items-center justify-between rounded-lg bg-primary-soft px-3 py-2 text-xs font-bold">
+          橱柜 / 家具模式 <span className="font-normal">切换模式 ▾</span>
+        </button>}
+        {(!isCabinet || switching) && options.workflow_modes.map((m) => {
           const active = params.workflow_mode === m;
           const name = short(m);
           return (
@@ -286,6 +307,7 @@ export function ParamsForm({
               key={m}
               type="button"
               onClick={() => {
+                setSwitching(false);
                 // 宠物场景默认开启；Omakase 在选中含生命主体候选时自动开启；
                 // 纯效果图/参照默认关闭但可手动打开。切换到其他模式一律清除。
                 onParams({
@@ -300,15 +322,98 @@ export function ParamsForm({
                   : "border-border bg-card text-secondary-foreground hover:bg-accent",
               )}
             >
-              {name}
+              {m.includes("橱柜") ? "橱柜 / 家具模式" : name}
             </button>
           );
         })}
       </div>
       <p className="mt-2 text-[11.5px] leading-relaxed text-muted-foreground">
-        {WF_SUB[short(params.workflow_mode)] ?? ""}
+        {isCabinet && resurfacing ? "以家具原图为底图，只替换可见饰面。每种花色独立使用同一张原图。" : WF_SUB[short(params.workflow_mode)] ?? ""}
         {supportsCinematic ? " · 支持电影模式" : ""}
       </p>
+
+      {isCabinet && (
+        <div className="mt-3 space-y-3">
+          <div className="grid grid-cols-2 gap-2">
+            {["新建厨房", "单件家具", "原图换饰面", "原款家具换饰面"].map((mode) => (
+              <button key={mode} type="button" aria-pressed={(cabinet.mode ?? "新建厨房") === mode}
+                onClick={() => patchCabinet("mode", mode)}
+                className="rounded-lg border p-2 text-xs font-semibold aria-pressed:border-primary aria-pressed:bg-primary-soft">
+                {mode === "原图换饰面" ? "厨房换饰面" : mode}
+              </button>
+            ))}
+          </div>
+          {resurfacing && <div className="space-y-2 rounded-xl border bg-panel p-3">
+            {!options.furniture_resurface && <p role="status" className="text-xs text-destructive">请重启 Floor Engine 后端以启用原款换色。</p>}
+            <div className="text-xs font-semibold">家具原图 · 必需</div>
+            <ImageUpload key="original-furniture" value={roomValue} onPick={onRoomPick} uploadFn={api.uploadRoom}
+              buttonLabel="上传家具原图" okMsg="家具原图已上传" />
+            {roomValue && <a className="block truncate text-xs underline" href={api.imgUrl(roomValue.url)}
+              target="_blank" rel="noreferrer">{roomValue.name}</a>}
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              保留造型、比例、五金与背景。单张使用第一步的饰面小样，多个花色可点下方「批量换色」一次上传。
+            </p>
+          </div>}
+          {replacing && <>
+            <ImageUpload value={roomValue} onPick={onRoomPick} uploadFn={api.uploadRoom}
+              buttonLabel="上传厨房原图（必需）" okMsg="厨房原图已上传" />
+            <p className="text-xs text-muted-foreground">保留原图门型、五金与周边环境，风格仅作参考。请选择照片中已有的柜体。</p>
+          </>}
+          {furniture && <Field label="家具类型" value={cabinet.kind || "餐边柜"} options={options.furniture_kinds}
+            onChange={v => patchCabinet("kind", v)} />}
+          {!resurfacing && <div className="space-y-2 rounded-xl border bg-panel p-3">
+            <Field label="家具风格" value={recognized ? "使用识别描述" : cabinet.style || "不限定风格"}
+              options={cabinet.style_brief || recognized ? [...options.furniture_styles, "使用识别描述"] : options.furniture_styles}
+              onChange={v => onParams({cabinet:{...cabinet, style_source:v === "使用识别描述" ? "识别" : "预设",
+                style:v === "使用识别描述" ? cabinet.style : v}})} />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <ImageUpload key="furniture-reference" value={furniturePhoto} uploadFn={api.uploadRef} onPick={onFurniturePhoto}
+                buttonLabel="上传家具参考图（可选）" okMsg="已上传，点击识别风格进行分析"/>
+              {furniturePhoto && <div className="flex items-center gap-2 text-xs">
+                <button type="button" disabled={styleBusy} onClick={recognizeStyle}
+                  className="rounded-lg bg-primary px-3 py-2 font-semibold text-primary-foreground disabled:opacity-60">
+                  {styleBusy ? "正在识别…" : "识别风格"}
+                </button>
+                <button type="button" className="text-muted-foreground" onClick={() => onFurniturePhoto(null)}>移除</button>
+              </div>}
+            </div>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">可直接选预设。点击识别会将家具照片发给 Gemini 分析，可能计费。生图只使用风格文字。</p>
+            {recognized && <>
+              <Textarea aria-label="家具风格描述" rows={4} maxLength={600} value={cabinet.style_brief || ""}
+                onChange={e => patchCabinet("style_brief",e.target.value)} placeholder="输入或修改风格描述"/>
+              <p className="text-[11px] text-muted-foreground">{cabinet.style_brief?.trim() ? "这段描述将用于预览和正式生成。切回预设后不再使用。" : "描述为空，将使用原预设或不限定风格。"}</p>
+            </>}
+          </div>}
+          <div className="grid grid-cols-2 gap-3">
+            {Object.entries(options.cabinet_fields ?? {}).map(([key, [label, choices]]) => {
+              if (resurfacing && !["grain", "finish"].includes(key)) return null;
+              if (furniture && !["grain", "finish", "view"].includes(key)) return null;
+              if (furniture && key === "view") {
+                const views = ["斜侧全景", "正立面", "材质特写"];
+                return <Field key={key} label={label} options={views} value={cabinet.view === "门板特写" ? views[2] : cabinet.view || views[0]}
+                  onChange={v => patchCabinet("view", v === views[2] ? "门板特写" : v)} />;
+              }
+              if (replacing && !["scope", "grain", "finish"].includes(key)) return null;
+              if (key === "layout" && cabinet.scope === "仅中岛")
+                return <p key={key} className="self-end py-2 text-xs">厨房布局 · 带中岛</p>;
+              return <Field key={key} label={label} value={cabinet[key] || choices[0]}
+                options={choices} onChange={(value) => patchCabinet(key, value)} />;
+            })}
+          </div>
+          {resurfacing ? <Textarea rows={2} maxLength={1500} aria-label="限定换色范围"
+            value={cabinet.surface_notes ?? ""} onChange={e => patchCabinet("surface_notes", e.target.value)}
+            placeholder="可选：只换抽屉面板，保留柜体和支脚原色" /> :
+          <Textarea rows={2} maxLength={1500} aria-label="橱柜与家具补充要求" value={cabinet.notes ?? ""}
+            onChange={(e) => patchCabinet("notes", e.target.value)}
+            placeholder={replacing ? "例如：保留左侧玻璃吊柜" : furniture ? "例如：圆润转角、黄铜细节、自然侧光" : "例如：暖白墙面、嵌入电器、自然侧光"} />}
+        </div>
+      )}
+      {!isCabinet && <>
+      {isSphere && (
+        <div className="mt-3 rounded-xl border border-primary/35 bg-primary-soft px-3 py-2.5 text-[11.5px] leading-relaxed text-accent-foreground">
+          这条路线不先生成普通透视图：B2 与 GPT Image 2 会各自一次性生成六个同球心方向，系统随后自动拆面、校验边界并合成可拖动查看的 2:1 全景。
+        </div>
+      )}
 
       {isFree && (
         <FreeModePanel
@@ -319,8 +424,8 @@ export function ParamsForm({
         />
       )}
 
-      {/* ── 源图上传：随工作流出现（地板替换=房间原图 / 参照模式=参照图）── */}
-      {(isReplace || isRef) && (
+      {/* ── 源图上传：替换必传 / 参照必传 / 球面几何锚点可选 ── */}
+      {(isReplace || isRef || isSphere) && (
         <div className="mt-[13px] space-y-2.5 rounded-xl border border-primary/40 bg-primary-soft p-[13px]">
           {isReplace && (
             <div className="flex flex-col gap-1.5">
@@ -359,6 +464,23 @@ export function ParamsForm({
                   }
                 />
               )}
+            </div>
+          )}
+          {isSphere && (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[11.5px] font-semibold text-accent-foreground">
+                空间参考效果图（可选 · 本地几何锚点）
+              </span>
+              <ImageUpload
+                value={roomValue}
+                onPick={onRoomPick}
+                uploadFn={api.uploadRoom}
+                buttonLabel="上传空间参考图"
+                okMsg="空间参考图已上传"
+              />
+              <span className="text-[11px] leading-relaxed text-muted-foreground">
+                有图时，本地算法锁定正前方地平线、墙体比例、铺装方向和尺度；不上传仍可直出六面，但不会宣称与某张房间原图一致。
+              </span>
             </div>
           )}
           {isRef && (
@@ -513,18 +635,20 @@ export function ParamsForm({
               options={options.lightings}
               adjusted={(params.lighting || options.lightings[0]) !== options.lightings[0]}
             />
-            <Field
-              label="镜头"
-              value={params.angle || options.angles[0]}
-              onChange={(angle) => onParams({ angle })}
-              options={options.angles}
-              adjusted={(params.angle || options.angles[0]) !== options.angles[0]}
-            />
+            {!isSphere && (
+              <Field
+                label="镜头"
+                value={params.angle || options.angles[0]}
+                onChange={(angle) => onParams({ angle })}
+                options={options.angles}
+                adjusted={(params.angle || options.angles[0]) !== options.angles[0]}
+              />
+            )}
           </div>
         </div>
       )}
 
-      {!isFree && (
+      {!isFree && !isSphere && (
         <div
           className={cn(
             "mt-[14px] flex items-start justify-between gap-4 rounded-xl border p-[12px] transition-colors",
@@ -873,6 +997,7 @@ export function ParamsForm({
           </>)}
         </div>
       </>)}
+      </>}
     </div>
   );
 }

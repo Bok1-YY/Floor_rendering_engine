@@ -7,6 +7,7 @@ import type {
   InpaintStatusView,
   InpaintTargetPayload,
   JobView,
+  FloorplanSuite,
   ModelKey,
   SmartMaskCandidate,
 } from "@/lib/types";
@@ -20,7 +21,8 @@ import { cn } from "@/lib/utils";
 export type InpaintTarget =
   | { kind: "job"; jobId: string; stage: ModelKey; imageRel: string }
   | { kind: "record"; jsonPath: string; recordId: string; resultId: string }
-  | { kind: "room"; roomPath: string };
+  | { kind: "room"; roomPath: string }
+  | { kind: "suite"; suiteId: string; roomId: string; resultId: string; imageRel: string };
 
 type InpaintDialogProps = {
   open: boolean;
@@ -29,6 +31,8 @@ type InpaintDialogProps = {
   target: InpaintTarget;
   /** job 目标：apply 后带回任务快照；record 目标：无参调用（外层刷新） */
   onDone?: (jobView?: JobView) => void;
+  /** suite 目标：apply 后回填整屋任务快照 */
+  onSuiteDone?: (suite: FloorplanSuite) => void;
   /** room 目标专用：apply 后回填新房间图 */
   onRoomCleaned?: (path: string, url: string, thumb: string) => void;
 };
@@ -75,6 +79,8 @@ function toTargetPayload(t: InpaintTarget): InpaintTargetPayload {
   if (t.kind === "job") return { kind: "job", jid: t.jobId, stage: t.stage, image_rel: t.imageRel };
   if (t.kind === "record")
     return { kind: "record", json_path: t.jsonPath, record_id: t.recordId, result_id: t.resultId };
+  if (t.kind === "suite")
+    return { kind: "suite", suite_id: t.suiteId, room_id: t.roomId, result_id: t.resultId, image_rel: t.imageRel };
   return { kind: "room", room_path: t.roomPath };
 }
 
@@ -89,6 +95,7 @@ function InpaintSession({
   srcUrl,
   target,
   onDone,
+  onSuiteDone,
   onRoomCleaned,
 }: InpaintDialogProps) {
   const [mode, setMode] = useState<MaskMode>("remove");
@@ -472,7 +479,7 @@ function InpaintSession({
     setMode(next);
     setTool("smart");
     setSmartMessage(next === "add"
-      ? "智能选区：点击地面、墙面或桌面，再用画笔收窄"
+      ? "智能选区：点击需要修改的表面，再用画笔收窄"
       : scanCandidatesRef.current.length
         ? `已识别 ${scanCandidatesRef.current.length} 个候选，可在图上点选多个物件`
         : scanBusy ? "正在后台识别物件；也可以直接点击图中物件优先识别" : "未识别到物件，请使用画笔涂抹");
@@ -763,6 +770,9 @@ function InpaintSession({
       } else if (target.kind === "record") {
         toast.success("修补结果已追加到该记录");
         onDone?.();
+      } else if (target.kind === "suite") {
+        if (r.suite) onSuiteDone?.(r.suite);
+        toast.success("修补结果已追加到该房间候选");
       } else {
         onRoomCleaned?.(r.path || "", r.url || "", r.thumb || r.url || "");
         toast.success("已替换为清理后的房间图");
@@ -977,14 +987,14 @@ function InpaintSession({
                 onClick={() => {
                   setTool("smart");
                   setSmartMessage(mode === "add"
-                    ? "智能选区：点击地面、墙面或桌面，再用画笔收窄"
+                    ? "智能选区：点击需要修改的表面，再用画笔收窄"
                     : smartBusy
                       ? "物件仍在后台识别，请稍等片刻；也可以切换画笔直接涂抹"
                       : scanCandidates.length
                         ? `已识别 ${scanCandidates.length} 个候选：点青色轮廓；点其他位置也会单独识别`
                         : "点击图中物件即可识别；没有命中时可使用画笔补选");
                 }}
-                title={mode === "remove" ? "点击青色轮廓选择或取消物件" : "点击地面、墙面或桌面识别目标区域"}
+                title={mode === "remove" ? "点击青色轮廓选择或取消物件" : "点击需要修改的表面识别目标区域"}
               >
                 {mode === "remove" ? "◎ 智能选物" : "◎ 智能选区"}
               </button>
@@ -1066,7 +1076,7 @@ function InpaintSession({
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder={
                   mode === "remove"
-                    ? "可选补充说明：比如“这里应延续木地板”（留空 = 自动重建周边材质）"
+                    ? "可选补充说明：比如“这里应延续周围的材质与纹理”（留空 = 自动重建周边材质）"
                     : `必填：描述要添加的内容，如“一盆大型龟背竹绿植”（当前 ${addModel}）`
                 }
                 className="h-9 min-w-[260px] flex-1 rounded-[9px] border border-border bg-panel px-3 text-[12.5px] outline-none placeholder:text-muted-foreground focus:border-primary"

@@ -82,6 +82,8 @@ def _resolve_floor_source(target: FloorVisualizeTarget):
         job = state.JOBS.get(target.jid)
         if not job:
             raise HTTPException(404, 'job not found')
+        if '橱柜' in job.workflow_mode:
+            raise HTTPException(400, '该工作流不支持地板工具')
         if job.status in ('running', 'queued') or job.pro_polishing or job.operation_status == 'running':
             raise HTTPException(409, '任务进行中，请稍后贴地板')
         abs_src = require_output_image_rel(target.image_rel)
@@ -99,6 +101,13 @@ def _resolve_floor_source(target: FloorVisualizeTarget):
         rec = next((r for r in recs if r.get('id') == target.record_id), None)
         if not rec:
             raise HTTPException(404, '未找到记录')
+        if '橱柜' in (rec.get('workflow_mode') or ''):
+            raise HTTPException(400, '该工作流不支持地板工具')
+        if rec.get('immutable_audit'):
+            raise HTTPException(409, {
+                'code': 'immutable_audit_record',
+                'message': '全景门禁审计记录不能从通用历史页贴地板',
+            })
         result = next((r for r in rec.get('results', []) if r.get('result_id') == target.result_id), None)
         if result is None:
             raise HTTPException(404, '未找到该效果图')
@@ -187,6 +196,8 @@ async def floor_visualize_apply(req: FloorVisualizeRequest):
         current = state.JOBS.get(job.job_id)
         if current is not job:
             raise HTTPException(409, '任务卡已被清除，无法写回')
+        if '橱柜' in job.workflow_mode:
+            raise HTTPException(400, '该工作流不支持地板工具')
         if job.status in ('running', 'queued') or job.pro_polishing or job.operation_status == 'running':
             raise HTTPException(409, '任务状态已变化，请稍后重试')
         ppath = await asyncio.to_thread(save_api_result_png, out, label,
@@ -414,6 +425,8 @@ async def job_color_match(jid: str, req: JobColorMatchRequest):
     job = state.JOBS.get(jid)
     if not job:
         raise HTTPException(404, 'job not found')
+    if '橱柜' in job.workflow_mode:
+        raise HTTPException(400, '该工作流不支持地板校色')
     if job.status in ('running', 'queued') or job.pro_polishing or job.operation_status == 'running':
         raise HTTPException(409, '任务进行中，请稍后校色')
     abs_src = require_output_image_rel(req.image_rel)
@@ -474,6 +487,13 @@ def record_color_match(req: RecordColorMatchRequest):
     rec = next((r for r in recs if r.get('id') == req.record_id), None)
     if not rec:
         raise HTTPException(404, '未找到记录')
+    if '橱柜' in (rec.get('workflow_mode') or ''):
+        raise HTTPException(400, '该工作流不支持地板工具')
+    if rec.get('immutable_audit'):
+        raise HTTPException(409, {
+            'code': 'immutable_audit_record',
+            'message': '全景门禁审计记录不能从通用历史页校色',
+        })
     res = next((item for item in rec.get('results', [])
                 if item.get('result_id') == req.result_id), None)
     if res is None:

@@ -24,9 +24,13 @@ def _short_mode_label(mode: str) -> str:
 
 def _short_model_label(model: str) -> str:
     m = model or ""
+    if "VR360" in m or "GPT Image" in m: return "VR360"
     if "Aura" in m: return "AuraSR"
     if "SD35" in m or "SD 3.5" in m: return "SD35"
     if "Lite" in m: return "Lite"
+    if "Banana 3" in m or m == "B3": return "B3"
+    if "2.1" in m: return "B2.1"
+    if m == "Nano Banana" or m.startswith("Nano Banana 二改"): return "初代"
     if "Pro" in m: return "Pro"
     if "B2" in m or " 2" in m or m.endswith("2"): return "B2"
     return m.strip() or "未知"
@@ -78,12 +82,14 @@ def _save_usage_raw(data: dict) -> None:
         json.dump(data, f, ensure_ascii=False)
     os.replace(tmp, _USAGE_STATS_FILE)
 
-def record_usage(mode: str, model: str, provider: str, ok: bool, operation: str = 'generate') -> None:
+def record_usage(mode: str, model: str, provider: str, ok: bool, operation: str = 'generate', resolution: str = '') -> None:
     """累加一次出图结果。维度: 模式 × 模型 × 线路(google/fal/local)，各计 ok/fail。
     全程吞异常——统计绝不能影响生图。"""
     try:
         mkey = _short_mode_label(mode)
         mdl = _short_model_label(model)
+        if resolution:
+            mdl += f" · {resolution}"
         prov = (provider or "google").strip().lower()
         if prov == 'comfyui':
             prov = 'local'
@@ -125,7 +131,9 @@ def load_usage_summary(prices: Optional[dict] = None) -> dict:
                         continue
                     ok = int(c.get("ok", 0)); fail = int(c.get("fail", 0))
                     tot_ok += ok; tot_fail += fail
-                    price = prices.get(f"{model}:{prov}", prices.get(model))
+                    base = model.split(' · ')[0]
+                    price = next((prices[k] for k in (f"{model}:{prov}", model,
+                                  f"{base}:{prov}", base) if k in prices), None)
                     # 用量页统计 API 成本；本地 ComfyUI 未配置单价时按 0，而不是误报“未计价”。
                     if price is None and prov == 'local':
                         price = 0.0

@@ -6,6 +6,8 @@ import math
 from fastapi import APIRouter, HTTPException
 
 from .api import call_omakase_scenes, test_connection
+from .models import BANANA_NAMES
+from .cabinet_prompts import CABINET_FIELDS, FURNITURE_KINDS, FURNITURE_STYLES
 from .config import (
     logger, load_config, update_config, GEMINI_MODEL_MAP, FAL_MODEL_MAP,
     get_image_provider, get_proxy,
@@ -163,8 +165,17 @@ def models_endpoint():
 @router.get('/api/options')
 def options():
     """前端表单全量下拉/多选项；除少数 UI 级常量外均取自 prompt_data 真源，避免与引擎漂移。"""
+    custom = load_config().get('fal_model_map')
+    custom = custom if isinstance(custom, dict) else {}
     return {
+        'unavailable_models': [key for key, name in BANANA_NAMES.items()
+                               if not (FAL_MODEL_MAP.get(GEMINI_MODEL_MAP[name]) or custom.get(GEMINI_MODEL_MAP[name]))]
+                              if get_image_provider() == 'fal' else [],
         'workflow_modes': WORKFLOW_MODES,
+        'furniture_resurface': True,
+        'furniture_styles': list(FURNITURE_STYLES),
+        'furniture_kinds': list(FURNITURE_KINDS),
+        'cabinet_fields': {k: [label, list(values)] for k, (label, values) in CABINET_FIELDS.items()},
         'model_filters': [
             {'value': 'b2', 'label': '⚡ B2'},
             {'value': 'pro', 'label': '⚡ Pro'},

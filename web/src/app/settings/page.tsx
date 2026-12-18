@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 // 移除/添加模式可选模型（provider=fal 时生效）；与后端 config.INPAINT_*_MODELS 对齐
 const REMOVE_MODELS = [
   { value: "bria-eraser", label: "BRIA Eraser（专职移除 · 推荐）" },
+  { value: "banana-mask", label: "Nano Banana 3 原生蒙版（Google · 实验）" },
   { value: "gemini-mark", label: "Gemini 标记法（需有效 Gemini Key · 较慢）" },
   { value: "finegrain-eraser", label: "Finegrain Eraser（连阴影一起除 · 会降分辨率）" },
   { value: "flux-fill", label: "FLUX Fill（移除易脑补物体，不推荐）" },
@@ -26,6 +27,7 @@ const REMOVE_MODELS = [
 const ADD_MODELS = [
   { value: "flux-fill", label: "FLUX Fill（真 inpainting 填充）" },
   { value: "qwen-inpaint", label: "Qwen Inpaint（便宜 · 指令式）" },
+  { value: "banana-mask", label: "Nano Banana 3 原生蒙版（Google · 实验）" },
   { value: "gemini-mark", label: "Gemini 标记法（质量最佳 · 较慢）" },
 ];
 
@@ -44,6 +46,7 @@ export default function SettingsPage() {
   const [failover, setFailover] = useState(false);
   const [autoColorMatchEnabled, setAutoColorMatchEnabled] = useState(true);
   const [tlsVerify, setTlsVerify] = useState(true);
+  const [imageLimit, setImageLimit] = useState(3);
   const [conc, setConc] = useState(1);
   const [testResult, setTestResult] = useState("");
   const [saving, setSaving] = useState(false);
@@ -55,8 +58,10 @@ export default function SettingsPage() {
   const [omakaseEnabled, setOmakaseEnabled] = useState(false);
   const [sdEnabled, setSdEnabled] = useState(false);
   // 成本单价（元/张成功图）：字符串态便于清空；保存时空串=删除该项
+  const [bananaPrices, setBananaPrices] = useState<Record<string,string>>({});
   const [priceB2, setPriceB2] = useState("");
   const [pricePro, setPricePro] = useState("");
+  const [priceVR360, setPriceVR360] = useState("");
   const [priceLite, setPriceLite] = useState("");
   const [priceSD35, setPriceSD35] = useState("");
   const [priceAuraSR, setPriceAuraSR] = useState("");
@@ -92,11 +97,16 @@ export default function SettingsPage() {
         setFailover(c.auto_failover);
         setAutoColorMatchEnabled(c.auto_color_match_enabled !== false);
         setTlsVerify(c.tls_verify);
+        setImageLimit(c.max_image_jobs || 3);
         setConc(c.max_concurrent_per_model);
         setOmakaseEnabled(!!c.omakase_enabled);
         setSdEnabled(!!c.sd_enabled);
+        setBananaPrices(Object.fromEntries(["B3", "B2.1", "初代", ...["B3","B2.1","B2","Pro"].flatMap(k =>
+          (k === "B3" ? ["1K","2K","4K","8K"] : ["1K","2K","4K"]).map(s => k+" · "+s))]
+          .map(k => [k, String(c.usage_prices?.[k] ?? "")])));
         setPriceB2(c.usage_prices?.B2 != null ? String(c.usage_prices.B2) : "");
         setPricePro(c.usage_prices?.Pro != null ? String(c.usage_prices.Pro) : "");
+        setPriceVR360(c.usage_prices?.VR360 != null ? String(c.usage_prices.VR360) : "");
         setPriceLite(c.usage_prices?.Lite != null ? String(c.usage_prices.Lite) : "");
         setPriceSD35(c.usage_prices?.SD35 != null ? String(c.usage_prices.SD35) : "");
         setPriceAuraSR(c.usage_prices?.AuraSR != null ? String(c.usage_prices.AuraSR) : "");
@@ -134,6 +144,7 @@ export default function SettingsPage() {
         proxy,
         fal_queue_proxy: falQueueProxy,
         tls_verify: tlsVerify,
+        max_image_jobs: imageLimit,
         max_concurrent_per_model: conc,
       };
       if (geminiKey.trim()) patch.gemini_api_key = geminiKey.trim();
@@ -151,8 +162,10 @@ export default function SettingsPage() {
       // 单价：以已存配置为底（保留 'B2:fal' 等细分 key），B2/Pro 按输入覆盖，空串=删除
       const prices: Record<string, number> = { ...(cfg?.usage_prices || {}) };
       for (const [key, raw] of [
+        ...Object.entries(bananaPrices),
         ["B2", priceB2],
         ["Pro", pricePro],
+        ["VR360", priceVR360],
         ["Lite", priceLite],
         ["SD35", priceSD35],
         ["AuraSR", priceAuraSR],
@@ -241,8 +254,8 @@ export default function SettingsPage() {
   }
 
   const cloudModels = [removeModel, addModel];
-  const needsFalForInpaint = cloudModels.some((m) => m !== "gemini-mark");
-  const needsGeminiForInpaint = cloudModels.includes("gemini-mark");
+  const needsFalForInpaint = cloudModels.some((m) => !["gemini-mark", "banana-mask"].includes(m));
+  const needsGeminiForInpaint = cloudModels.some(m => ["gemini-mark", "banana-mask"].includes(m));
   const missingInpaintKeys = [
     needsFalForInpaint && !(cfg?.has_fal_key || falKey.trim()) ? "Fal Key" : "",
     needsGeminiForInpaint && !(cfg?.has_gemini_key || geminiKey.trim()) ? "Gemini Key" : "",
@@ -420,6 +433,11 @@ export default function SettingsPage() {
 
               <div className="mt-[15px] grid grid-cols-2 gap-[14px]">
                 <div>
+                  <span className={cn(fieldLabel, "mb-[7px] block")}>Nano Banana 总并发</span>
+                  <Input type="number" min={1} max={16} value={imageLimit} className={fieldInput}
+                    onChange={e => setImageLimit(Math.max(1,Math.min(16, Math.floor(Number(e.target.value) || 1))))}/>
+                </div>
+                <div>
                   <span className={cn(fieldLabel, "mb-[7px] block")}>每模型并发数</span>
                   <Input
                     type="number"
@@ -593,9 +611,17 @@ export default function SettingsPage() {
 
             {/* 成本单价卡 */}
             <div className="rounded-[14px] border border-border bg-card p-[20px] shadow-[0_2px_8px_rgba(120,90,60,.05)]">
-              <div className="mb-[14px] text-[11px] font-extrabold tracking-[0.1em] text-accent-foreground">
-                成本单价 / PRICING
-              </div>
+              <div className="mb-3 text-xs font-bold">成本单价 / PRICING</div>
+              <details className="mb-4 text-xs">
+                <summary className="cursor-pointer font-medium">新增模型与分辨率单价（元 / 张）</summary>
+                <p className="my-2 text-muted-foreground">分辨率单价留空时使用模型单价。均未设置时显示待定。</p>
+                <div className="grid grid-cols-2 gap-3">
+                  {Object.entries(bananaPrices).map(([key,value]) => <label key={key}>{key}
+                    <Input type="number" step="0.001" min={0} value={value}
+                      onChange={e => setBananaPrices({...bananaPrices, [key]:e.target.value})}/>
+                  </label>)}
+                </div>
+              </details>
               <div className="grid grid-cols-2 gap-[14px]">
                 <div className="flex flex-col gap-[7px]">
                   <span className={fieldLabel}>B2 每张成功图（元）</span>
@@ -618,6 +644,18 @@ export default function SettingsPage() {
                     value={pricePro}
                     onChange={(e) => setPricePro(e.target.value)}
                     placeholder="留空不估算"
+                    className={fieldInput}
+                  />
+                </div>
+                <div className="flex flex-col gap-[7px]">
+                  <span className={fieldLabel}>360° VR 全景每次（元）</span>
+                  <Input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={priceVR360}
+                    onChange={(e) => setPriceVR360(e.target.value)}
+                    placeholder="留空则确认框不显示估算"
                     className={fieldInput}
                   />
                 </div>
@@ -790,7 +828,7 @@ export default function SettingsPage() {
             )}
 
             <div className="text-[11.5px] text-muted-foreground">
-              每模型并发改动需重启后端生效（信号量在启动时建）。
+              并发改动需重启后端生效（信号量在启动时建）。
             </div>
           </div>
         )}

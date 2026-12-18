@@ -58,7 +58,7 @@ export function FreeModePanel({
           maxLength={10000}
           value={prompt}
           onChange={(event) => onPrompt(event.target.value)}
-          placeholder="直接输入要发给 B2 / Pro 的完整中文或英文指令……"
+          placeholder="直接输入要发给 所选模型 的完整中文或英文指令……"
           className="rounded-[9px] bg-card"
         />
         <p className="text-[10.5px] leading-relaxed text-muted-foreground">

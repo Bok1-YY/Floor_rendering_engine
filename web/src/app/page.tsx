@@ -17,11 +17,14 @@ import type {
 } from "@/lib/types";
 import { toast } from "sonner";
 import { FloorUploader, type FloorUploaderHandle } from "@/components/FloorUploader";
+import FilmRepeatPanel from "@/components/FilmRepeatPanel";
 import { ParamsForm } from "@/components/ParamsForm";
+import { outputSize } from "@/lib/banana";
 import { OutputForm } from "@/components/OutputForm";
 import { GenerateStepCard } from "@/components/GenerateStepCard";
 import { JobCard } from "@/components/JobCard";
 import { ImageZoom } from "@/components/ImageZoom";
+import { DirectPanoramaPaidDialog } from "@/components/PureRenderPanoramaDialogs";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { SectionHeader, Segmented, Pill } from "@/components/dc-ui";
 import { loadDraft, saveDraft, takeReuseRequest } from "@/lib/draft";
@@ -105,17 +108,32 @@ const legacyFromTargets = (targets: ModelKey[]): "b2" | "pro" | "both" => {
 
 export default function GeneratePage() {
   const [options, setOptions] = useState<OptionsView | null>(null);
-  const [floor, setFloor] = useState<Swatch | null>(null);
+  const [floorSample, setFloorSample] = useState<Swatch | null>(null);
   const [refImg, setRefImg] = useState<Swatch | null>(null);
-  const [roomImg, setRoomImg] = useState<Swatch | null>(null);
+  const [roomPhoto, setRoomPhoto] = useState<Swatch | null>(null);
   const [freePrompt, setFreePrompt] = useState("");
   const [freeImages, setFreeImages] = useState<Swatch[]>([]);
   const [modelTargets, setModelTargets] = useState<ModelKey[]>(["b2", "pro"]);
   const [sdOptions, setSdOptions] = useState<SDOptions>(DEFAULT_SD_OPTIONS);
+  const [rates, setRates] = useState<Record<string,number>>({});
+  const [provider, setProvider] = useState("google");
   const [sdEnabled, setSdEnabled] = useState(false);
   const [params, setParams] = useState<GenParams>({
     workflow_mode: "纯效果图 (生成全新空间)",
   });
+  const isCabinet = params.workflow_mode.includes("橱柜");
+  const [cabinetSample, setCabinetSample] = useState<Swatch | null>(null);
+  const resurfacing = isCabinet && params.cabinet?.mode === "原款家具换饰面";
+  const needsOriginal = resurfacing || (isCabinet && params.cabinet?.mode === "原图换饰面");
+  const [furnitureOriginal, setFurnitureOriginal] = useState<Swatch | null>(null);
+  const [kitchenPhoto, setKitchenPhoto] = useState<Swatch | null>(null);
+  const [furniturePhoto, setFurniturePhoto] = useState<Swatch | null>(null);
+  const [styleBusy, setStyleBusy] = useState(false);
+  const styleRequest = useRef(0);
+  const batchRequest = useRef(0);
+  const [floor, setFloor] = isCabinet ? [cabinetSample, setCabinetSample] : [floorSample, setFloorSample];
+  const [roomImg, setRoomImg] = resurfacing ? [furnitureOriginal, setFurnitureOriginal] : isCabinet ? [kitchenPhoto, setKitchenPhoto] : [roomPhoto, setRoomPhoto];
+  const roomPath = isCabinet && !needsOriginal ? null : roomImg?.path ?? null;
   const [recipes, setRecipes] = useState<ResolvedRecipe[]>([]);
   // 我的配方：用户保存的参数组合快照；弹窗 id 为空=新建（存当前参数），否则=改名
   const [myRecipes, setMyRecipes] = useState<CustomRecipe[]>([]);
@@ -128,12 +146,14 @@ export default function GeneratePage() {
   const [jobsLoaded, setJobsLoaded] = useState(false);
   const [openStep, setOpenStep] = useState<0 | 1 | 2 | 3>(2);
   const [submitting, setSubmitting] = useState(false);
+  const [directPaidOpen, setDirectPaidOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchTab, setBatchTab] = useState<"rooms" | "floors">("rooms");
   const [batchRooms, setBatchRooms] = useState<string[]>([]);
   // 多地板批量：候选=最近小样，选中=本次要批量的地板
   const [recentFloors, setRecentFloors] = useState<Swatch[]>([]);
   const [batchFloors, setBatchFloors] = useState<Swatch[]>([]);
+  const [uploadingFinishes, setUploadingFinishes] = useState(false);
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   const submitLock = useRef(false);
   const batchLock = useRef(false);
@@ -163,14 +183,15 @@ export default function GeneratePage() {
           setParams(() => ({ ...buildDefaultParams(o), ...reuse.params }));
           const reuseTargets = reuse.modelTargets || targetsFromLegacy(reuse.modelFilter);
           setModelTargets(
-            reuse.params.workflow_mode?.includes("自由创作")
+            !reuse.params.workflow_mode?.includes("纯效果图")
               ? reuseTargets.filter((key) => key !== "sd35")
               : reuseTargets,
           );
           if (reuse.sdOptions) setSdOptions({ ...DEFAULT_SD_OPTIONS, ...reuse.sdOptions });
-          setFloor(swatchFromPath(reuse.floorPath));
+          const usingCabinet = reuse.params.workflow_mode.includes("橱柜");
+          (usingCabinet ? setCabinetSample : setFloorSample)(swatchFromPath(reuse.floorPath));
           setRefImg(swatchFromPath(reuse.refPath));
-          setRoomImg(swatchFromPath(reuse.roomPath));
+          (usingCabinet && reuse.params.cabinet?.mode === "原款家具换饰面" ? setFurnitureOriginal : usingCabinet ? setKitchenPhoto : setRoomPhoto)(swatchFromPath(reuse.roomPath));
           setFreePrompt(reuse.freePrompt || "");
           setFreeImages(
             (reuse.freeImagePaths || [])
@@ -189,15 +210,21 @@ export default function GeneratePage() {
         });
         if (draft) {
           // 一并回填「作业中」的图片/配方/模型选择，切到记录页再回来、刷新、重开浏览器都不丢。
-          if (draft.floor) setFloor(draft.floor);
+          const oldCabinet = draft.params?.workflow_mode.includes("橱柜") && !("cabinetSample" in draft);
+          setFloorSample(oldCabinet ? null : draft.floor ?? null);
+          setCabinetSample((oldCabinet ? draft.floor : draft.cabinetSample) ?? null);
+          setRoomPhoto(oldCabinet ? null : draft.roomImg ?? null);
+          setKitchenPhoto((oldCabinet ? draft.roomImg : draft.kitchenPhoto) ?? null);
+          setFurnitureOriginal(draft.furnitureOriginal ?? null);
+          setFurniturePhoto(draft.furniturePhoto ?? null);
           if (draft.refImg) setRefImg(draft.refImg);
-          if (draft.roomImg) setRoomImg(draft.roomImg);
+
           if (typeof draft.freePrompt === "string") setFreePrompt(draft.freePrompt);
           if (draft.freeImages) setFreeImages(draft.freeImages.slice(0, 3));
           if (draft.recipes) setRecipes(draft.recipes);
           const draftTargets = draft.modelTargets || targetsFromLegacy(draft.modelFilter);
           setModelTargets(
-            draft.params?.workflow_mode?.includes("自由创作")
+            !draft.params?.workflow_mode?.includes("纯效果图")
               ? draftTargets.filter((key) => key !== "sd35")
               : draftTargets,
           );
@@ -207,7 +234,7 @@ export default function GeneratePage() {
       .catch((e) => toast.error("加载选项失败：" + (e as Error).message));
     api.listJobs(50).then(setJobs).catch(() => {}).finally(() => setJobsLoaded(true));
     api.listCustomRecipes().then(setMyRecipes).catch(() => {});
-    api.getConfig().then((c) => setSdEnabled(!!c.sd_enabled)).catch(() => {});
+    api.getConfig().then((c) => {setSdEnabled(!!c.sd_enabled); setProvider(c.image_provider); setRates(c.usage_prices || {});}).catch(() => {});
   }, []);
 
   // 任一配置变化即写回草稿；options 未就绪（尚未从后端拿到默认、恢复未完成）时跳过，
@@ -219,14 +246,25 @@ export default function GeneratePage() {
       modelFilter: legacyFromTargets(modelTargets),
       modelTargets,
       sdOptions,
-      floor,
+      floor: floorSample, cabinetSample, furniturePhoto,
       refImg,
-      roomImg,
+      roomImg: roomPhoto, kitchenPhoto, furnitureOriginal,
       recipes,
       freePrompt,
       freeImages,
     });
-  }, [options, params, modelTargets, sdOptions, floor, refImg, roomImg, recipes, freePrompt, freeImages]);
+  }, [options, params, modelTargets, sdOptions, floorSample, cabinetSample, furniturePhoto, refImg, roomPhoto, kitchenPhoto, furnitureOriginal, recipes, freePrompt, freeImages]);
+
+  // An already-running Python process can serve a newer static export.
+  useEffect(() => {
+    if (!options || options.furniture_resurface) return;
+    const timer = window.setInterval(() => {
+      api.getOptions().then(next => {
+        if (next.furniture_resurface) setOptions(next);
+      }).catch(() => {});
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [options]);
 
   // 队列整体进度：轮询任务列表（卡片各自走 SSE，这里只为聚合进度/新任务出现）
   useEffect(() => {
@@ -237,7 +275,15 @@ export default function GeneratePage() {
   }, []);
 
   const updateParams = (patch: Partial<GenParams>) => {
-    if (patch.workflow_mode?.includes("自由创作")) {
+    if (patch.workflow_mode) floorSeq.current++;
+    const changedStyle = patch.cabinet && ["style", "style_source", "style_brief"].some(
+      key => patch.cabinet?.[key] !== params.cabinet?.[key]
+    );
+    if (patch.workflow_mode || changedStyle) {
+      styleRequest.current++;
+      setStyleBusy(false);
+    }
+    if (patch.workflow_mode && !patch.workflow_mode.includes("纯效果图")) {
       setModelTargets((targets) => targets.filter((key) => key !== "sd35"));
     }
     setParams((p) => ({ ...p, ...patch }));
@@ -250,9 +296,33 @@ export default function GeneratePage() {
     }
   }, [floor, jobs.length, jobsLoaded, options]);
 
+  function setStylePhoto(photo: Swatch | null) {
+    styleRequest.current++;
+    setStyleBusy(false);
+    setFurniturePhoto(photo);
+    setParams(p => ({...p, cabinet: {...p.cabinet, style_source:"预设", style_brief:""}}));
+  }
+
+  async function recognizeStyle() {
+    if (!furniturePhoto || styleBusy) return;
+    const token = ++styleRequest.current;
+    setStyleBusy(true);
+    try {
+      const result = await api.analyzeFurniture(furniturePhoto.path);
+      if (token !== styleRequest.current) return;
+      setParams(p => ({...p, cabinet: {...p.cabinet, style_source:"识别", style_brief:result.brief}}));
+      toast.success("风格已填入，可直接修改");
+    } catch (e) {
+      if (token === styleRequest.current) toast.error((e as Error).message);
+    } finally {
+      if (token === styleRequest.current) setStyleBusy(false);
+    }
+  }
+
   async function pickFloor(s: Swatch) {
     const seq = ++floorSeq.current;
     setFloor(s);
+    if (isCabinet) return;
     try {
       const a = await api.floorAnalyze(s.path);
       if (seq !== floorSeq.current) return; // 用户已换下一块地板，丢弃过期识色结果
@@ -266,10 +336,14 @@ export default function GeneratePage() {
 
   // Omakase：被隐藏的「高级」字段按表单默认值发送——避免项=默认全选（保住过曝/反光等地板保护词），
   // 自定义指令=空。防止其他工作流残留的旧值在精简表单下看不见地进提示词。
-  const omakaseSafeParams = (p: GenParams): GenParams =>
-    p.workflow_mode?.includes("Omakase")
-      ? { ...p, avoid_items: options?.avoid_items ?? p.avoid_items, custom_addition: "" }
-      : p;
+  function generationParams(p: GenParams): GenParams {
+    if (p.workflow_mode.includes("橱柜")) return cabinetParams(p);
+    const copy = {...p};
+    delete copy.cabinet;
+    return p.workflow_mode.includes("Omakase")
+      ? { ...copy, avoid_items: options?.avoid_items ?? p.avoid_items, custom_addition: "" }
+      : copy;
+  }
 
   function applyRecipe(r: ResolvedRecipe) {
     updateParams({
@@ -284,15 +358,33 @@ export default function GeneratePage() {
 
   // ── 我的配方：整表快照回填（区别于智能配方的 5 字段）。
   // 存入时剔除易变字段：last_image_path（跟图走）、floor_tone（跟当前地板识色走，配方是场景模板）。
+  function cabinetParams(p: GenParams): GenParams {
+    const {workflow_mode, aspect_ratio, resolution, output_sizes} = p;
+    const cabinet = {...p.cabinet};
+    if (cabinet.mode === "原款家具换饰面") {
+      const {mode, grain, finish, surface_notes} = cabinet;
+      return {workflow_mode, resolution, output_sizes, cabinet: {mode, grain, finish, surface_notes}};
+    }
+    delete cabinet.surface_notes;
+    if (cabinet.style_source !== "识别" || !cabinet.style_brief?.trim()) {
+      delete cabinet.style_brief;
+      cabinet.style_source = "预设";
+    }
+    return {workflow_mode, aspect_ratio, resolution, output_sizes, cabinet};
+  }
+
   function recipeSnapshot(p: GenParams): GenParams {
+    if (p.workflow_mode.includes("橱柜")) return cabinetParams(p);
     const snap = { ...p };
+    delete snap.cabinet;
     delete snap.last_image_path;
     delete snap.floor_tone;
     return snap;
   }
 
   function applyCustomRecipe(r: CustomRecipe) {
-    setParams((p) => ({ ...p, ...recipeSnapshot(r.params) }));
+    if (isCabinet) setFurniturePhoto(null);
+    updateParams({output_sizes: undefined, ...recipeSnapshot(r.params)});
     toast.success(`已套用配方：${r.name}`);
   }
 
@@ -332,6 +424,7 @@ export default function GeneratePage() {
   async function generate() {
     if (submitLock.current) return;
     const isFree = params.workflow_mode.includes("自由创作");
+    const isSphere = params.workflow_mode.includes("球面效果图");
     if (isFree && !freePrompt.trim()) {
       toast.warning("请先输入自由指令词");
       return;
@@ -341,19 +434,27 @@ export default function GeneratePage() {
       return;
     }
     if (!isFree && !floor) {
-      toast.warning("请先上传地板图");
+      toast.warning("请先上传产品小样");
       return;
     }
-    if (modelTargets.length === 0) {
+    if (!isSphere && modelTargets.some((k) => options?.unavailable_models?.includes(k))) {
+      toast.warning("当前 Fal 线路缺少所选模型的端点，请取消该模型或切换 Google 直连");
+      return;
+    }
+    if (!isSphere && modelTargets.length === 0) {
       toast.warning("请至少选择一个生图模型");
       return;
     }
-    if (isFree && !modelTargets.some((key) => key === "b2" || key === "pro")) {
-      toast.warning("自由创作请至少选择 B2 或 Pro");
+    if (isFree && !modelTargets.some((key) => key !== "sd35")) {
+      toast.warning("请至少选择一个 Nano Banana 模型");
       return;
     }
-    if (modelTargets.includes("sd35") && !params.workflow_mode.includes("纯效果图")) {
+    if (!isSphere && modelTargets.includes("sd35") && !params.workflow_mode.includes("纯效果图")) {
       toast.warning("SD 3.5 当前仅支持纯效果图工作流");
+      return;
+    }
+    if (needsOriginal && !roomImg) {
+      toast.warning(resurfacing ? "请上传家具原图" : "请上传厨房原图");
       return;
     }
     if (params.workflow_mode.includes("参照模式") && !refImg) {
@@ -373,6 +474,11 @@ export default function GeneratePage() {
       if (sub.includes("替换") && !roomImg) { toast.warning("墙板替换需上传原墙板场景图"); return; }
       if (sub.includes("再设计") && !refImg) { toast.warning("墙板再设计需上传场景参照图"); return; }
     }
+    if (isSphere) {
+      requestNotifyPermission();
+      setDirectPaidOpen(true);
+      return;
+    }
     submitLock.current = true;
     requestNotifyPermission();
     setSubmitting(true);
@@ -382,23 +488,24 @@ export default function GeneratePage() {
             prompt: freePrompt,
             image_paths: freeImages.map((image) => image.path),
             model_targets: modelTargets.filter(
-              (key): key is "b2" | "pro" => key === "b2" || key === "pro",
+              (key): key is Exclude<ModelKey, "sd35"> => key !== "sd35",
             ),
             aspect_ratio: ((params.aspect_ratio || "4:3").split(" ")[0] || "4:3") as
               | "4:3"
               | "16:9"
               | "3:4"
               | "9:16",
-            resolution: ((params.resolution || "4K").split(" ")[0] || "4K") as "2K" | "4K",
+            output_sizes: params.output_sizes,
+            resolution: ((params.resolution || "4K").split(" ")[0] || "4K") as "1K" | "2K" | "4K" | "8K",
           })
         : await api.createJob({
             image_path: floor!.path,
             model_filter: legacyFromTargets(modelTargets),
             model_targets: modelTargets,
-            sd_options: sdOptions,
-            room_path: roomImg?.path ?? null,
-            ref_path: refImg?.path ?? null,
-            params: omakaseSafeParams(params),
+            sd_options: isCabinet ? undefined : sdOptions,
+            room_path: roomPath,
+            ref_path: isCabinet ? null : refImg?.path ?? null,
+            params: generationParams(params),
           });
       setJobs((j) => [job, ...j]);
       toast.success("任务已提交");
@@ -412,16 +519,21 @@ export default function GeneratePage() {
 
   // 打开批量弹窗：拉最近小样做多地板候选；Omakase 只支持多地板（按房间批量=同图重复计费）
   function openBatch() {
-    setBatchTab(params.workflow_mode.includes("Omakase") ? "floors" : "rooms");
+    setBatchTab(isCabinet || params.workflow_mode.includes("Omakase") ? "floors" : "rooms");
+    setRecentFloors(floor ? [floor] : []);
     setBatchFloors(floor ? [floor] : []);
-    api.recentSwatches(24).then(setRecentFloors).catch(() => {});
+    const request = ++batchRequest.current;
+    api.recentSwatches(24, isCabinet).then(items => {
+      if (request !== batchRequest.current) return;
+      setRecentFloors(current => [...new Map([...current, ...items].map(s => [s.path, s])).values()]);
+    }).catch(() => {});
     setBatchOpen(true);
   }
 
   async function runBatch() {
     if (batchLock.current) return;
     if (!floor) {
-      toast.warning("请先上传地板图");
+      toast.warning("请先上传产品小样");
       return;
     }
     if (params.workflow_mode.includes("Omakase")) {
@@ -436,6 +548,10 @@ export default function GeneratePage() {
     }
     if (batchRooms.length === 0) {
       toast.warning("请至少勾选一个房间类型");
+      return;
+    }
+    if (needsOriginal && !roomImg) {
+      toast.warning(resurfacing ? "请上传家具原图" : "请上传厨房原图");
       return;
     }
     if (params.workflow_mode.includes("参照模式") && !refImg) {
@@ -457,12 +573,12 @@ export default function GeneratePage() {
             image_path: floor.path,
             model_filter: legacyFromTargets(modelTargets),
             model_targets: modelTargets,
-            sd_options: sdOptions,
-            room_path: roomImg?.path ?? null,
-            ref_path: refImg?.path ?? null,
-            params: cnMode
+            sd_options: isCabinet ? undefined : sdOptions,
+            room_path: roomPath,
+            ref_path: isCabinet ? null : refImg?.path ?? null,
+            params: generationParams(cnMode
               ? { ...params, cn_room_type: room }
-              : { ...params, room_type: room },
+              : { ...params, room_type: room }),
           }),
         ),
       );
@@ -487,10 +603,32 @@ export default function GeneratePage() {
 
   // 多地板 × 同场景：每块地板先本地识色（analyze_floor_tone 不走生图 API、免费），
   // 保证各自 floor_tone 正确，而不是沿用当前地板的识色结果。
+  async function uploadFinishes(files: File[]) {
+    if (!files.length || uploadingFinishes || batchSubmitting) return;
+    setUploadingFinishes(true);
+    const added: Swatch[] = [];
+    const failed: string[] = [];
+    try {
+      for (const file of files) {
+        try { added.push(await api.uploadCabinet(file)); }
+        catch { failed.push(file.name); }
+      }
+      setRecentFloors(previous => [...added, ...previous]);
+      setBatchFloors(previous => [...previous, ...added]);
+      if (failed.length) toast.error("上传失败：" + failed.join("、"));
+    } finally {
+      setUploadingFinishes(false);
+    }
+  }
+
   async function runBatchFloors() {
     if (batchLock.current) return;
     if (batchFloors.length === 0) {
-      toast.warning("请至少选择一块地板");
+      toast.warning("请至少选择一块产品小样");
+      return;
+    }
+    if (needsOriginal && !roomImg) {
+      toast.warning(resurfacing ? "请上传家具原图" : "请上传厨房原图");
       return;
     }
     if (params.workflow_mode.includes("参照模式") && !refImg) {
@@ -513,7 +651,7 @@ export default function GeneratePage() {
         batchFloors.map(async (f) => {
           let tone = params.floor_tone;
           try {
-            tone = (await api.floorAnalyze(f.path)).tone || tone;
+            if (!isCabinet) tone = (await api.floorAnalyze(f.path)).tone || tone;
           } catch {
             /* 识色失败回落当前色调，不阻断提交 */
           }
@@ -521,10 +659,10 @@ export default function GeneratePage() {
             image_path: f.path,
             model_filter: legacyFromTargets(modelTargets),
             model_targets: modelTargets,
-            sd_options: sdOptions,
-            room_path: roomImg?.path ?? null,
-            ref_path: refImg?.path ?? null,
-            params: omakaseSafeParams({ ...params, floor_tone: tone }),
+            sd_options: isCabinet ? undefined : sdOptions,
+            room_path: roomPath,
+            ref_path: isCabinet ? null : refImg?.path ?? null,
+            params: generationParams({ ...params, floor_tone: tone }),
           });
         }),
       );
@@ -536,9 +674,10 @@ export default function GeneratePage() {
       );
       if (created.length) setJobs((j) => [...created.reverse(), ...j]);
       if (failedFloors.length) {
+        setBatchFloors(batchFloors.filter((_,i) => settled[i].status === "rejected"));
         toast.error(`已提交 ${created.length} 个，失败：${failedFloors.join("、")}`);
       } else {
-        toast.success(`已批量提交 ${created.length} 块地板`);
+        toast.success(`已批量提交 ${created.length} 块产品小样`);
         setBatchOpen(false);
       }
     } finally {
@@ -579,11 +718,15 @@ export default function GeneratePage() {
     }, 1000);
   }
 
-  // 快速预览：用 NB2 Lite 出一张 1K 草图（几秒、便宜），满意再点「生成效果图」出 4K
+  // 快速预览：用 NB2 Lite 出一张 1K 草图（几秒、便宜），满意再点「生成效果图」按所选画质出图
   async function runPreview() {
     if (previewWanted.current) return; // 在途防护：上一次预览尚未落定，忽略连点（防孤儿计费任务）
     if (!floor) {
-      toast.warning("请先上传地板图");
+      toast.warning("请先上传产品小样");
+      return;
+    }
+    if (needsOriginal && !roomImg) {
+      toast.warning(resurfacing ? "请上传家具原图" : "请上传厨房原图");
       return;
     }
     if (params.workflow_mode.includes("参照模式") && !refImg) {
@@ -611,9 +754,9 @@ export default function GeneratePage() {
     try {
       const { preview_id } = await api.createPreview({
         image_path: floor.path,
-        room_path: roomImg?.path ?? null,
-        ref_path: refImg?.path ?? null,
-        params: omakaseSafeParams(params),
+        room_path: roomPath,
+        ref_path: isCabinet ? null : refImg?.path ?? null,
+        params: generationParams(params),
       });
       if (run !== previewRun.current || !previewWanted.current) {
         // await 期间弹窗已被关掉（关闭时还没有 pid、兜底取消发不出）：此刻拿到 pid 立即补发取消，不启动轮询
@@ -644,9 +787,11 @@ export default function GeneratePage() {
     }
   }
 
-  const total = jobs.length;
+  const visibleJobs = isCabinet ? jobs.filter(j => j.workflow_mode?.includes("橱柜")) : jobs;
+  const total = visibleJobs.length;
   const isFreeMode = params.workflow_mode.includes("自由创作");
-  const activeCount = jobs.filter(
+  const isSphereMode = params.workflow_mode.includes("球面效果图");
+  const activeCount = visibleJobs.filter(
     (j) =>
       j.status === "queued" ||
       j.status === "running" ||
@@ -662,9 +807,27 @@ export default function GeneratePage() {
       : options.room_types
     : [];
 
-  const outputLabel = modelTargets
-    .map((key) => ({ b2: "B2", pro: "Pro", sd35: "SD 3.5" })[key])
-    .join(" + ");
+  const estimate = (count: number) => {
+    let sum = 0;
+    for (const key of modelTargets) {
+      if (key === "sd35") {
+        if (rates.SD35 == null || rates.AuraSR == null) return "部分单价待定";
+        sum += rates.SD35 + rates.AuraSR;
+        continue;
+      }
+      const model = {b3:"B3",b21:"B2.1",pro:"Pro",b2:"B2",lite:"Lite",b1:"初代"}[key];
+      const size = model + " · " + outputSize(key,params);
+      const price = rates[size+":"+provider] ?? rates[size] ?? rates[model+":"+provider] ?? rates[model];
+      if (price == null) return "单价待定";
+      sum += price;
+    }
+    return "预计 ¥" + (sum * count).toFixed(2);
+  };
+  const outputLabel = isSphereMode
+    ? "B2 + GPT Image 2"
+    : modelTargets
+        .map((key) => ({ b3: "B3", b21: "B2.1", b1: "初代", lite: "Lite", b2: "B2", pro: "Pro", sd35: "SD 3.5" })[key])
+        .join(" + ");
 
   return (
     <div className="flex h-full min-w-0 overflow-hidden">
@@ -674,8 +837,8 @@ export default function GeneratePage() {
 
           <GenerateStepCard
             step={1}
-            title="产品 · 地板小样"
-            summary={isFreeMode ? `${freeImages.length} 张自由创作素材` : floor ? `${floor.name} · ${params.floor_tone ? cleanLabel(params.floor_tone.split(" (")[0]) : "已识色"}` : "选择或上传一块地板小样"}
+            title={isCabinet ? "产品 · 家具饰面小样" : "产品 · 地板小样"}
+            summary={isCabinet ? floor?.name || "上传家具饰面小样" : isFreeMode ? `${freeImages.length} 张自由创作素材` : floor ? `${floor.name} · ${params.floor_tone ? cleanLabel(params.floor_tone.split(" (")[0]) : "已识色"}` : "选择或上传一块地板小样"}
             open={openStep === 1}
             complete={isFreeMode ? freeImages.length > 0 : !!floor}
             onToggle={() => setOpenStep((step) => step === 1 ? 0 : 1)}
@@ -686,17 +849,26 @@ export default function GeneratePage() {
             </div>
           ) : (
             <>
+              {!isCabinet && options?.workflow_modes.some(m => m.includes("橱柜")) && (
+                <button type="button" className="mb-2 text-xs font-medium text-accent-foreground hover:underline"
+                  onClick={() => updateParams({workflow_mode: options.workflow_modes.find(m => m.includes("橱柜")), cinematic_enabled: false})}>
+                  上传家具饰面？切换到橱柜 / 家具模式
+                </button>
+              )}
               <FloorUploader
+                key={isCabinet ? "cabinet" : "floor"}
+                cabinet={isCabinet}
                 ref={floorUploaderRef}
                 value={floor}
                 onPick={pickFloor}
                 tone={params.floor_tone}
                 onClear={() => setFloor(null)}
               />
+              {!isCabinet && <FilmRepeatPanel params={params} onParams={updateParams} />}
             </>
           )}
 
-          {!isFreeMode && recipes.length > 0 && (
+          {!isCabinet && !isFreeMode && recipes.length > 0 && (
             <>
               <SectionHeader className="mx-0.5 mb-[9px] mt-[16px]">
                 智能配方 / 按色调推荐
@@ -733,7 +905,7 @@ export default function GeneratePage() {
             我的配方 / MY RECIPES
           </SectionHeader>
           <div className="flex gap-[9px] overflow-x-auto pb-1.5">
-            {myRecipes.map((r) => (
+            {myRecipes.filter(r => !!r.params.workflow_mode?.includes("橱柜") === isCabinet).map((r) => (
               <div
                 key={r.id}
                 className="group relative w-[172px] flex-none rounded-xl border border-border bg-card p-[11px] transition hover:border-primary hover:shadow-[0_6px_16px_rgba(120,90,60,.1)]"
@@ -751,7 +923,7 @@ export default function GeneratePage() {
                     </span>
                   </div>
                   <div className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
-                    {[r.params.workflow_mode?.split(" ")[0], r.params.style_type, r.params.lighting]
+                    {(isCabinet ? [r.params.cabinet?.mode || "新建厨房", r.params.cabinet?.style_source === "识别" ? "识别风格" : r.params.cabinet?.style] : [r.params.workflow_mode?.split(" ")[0], r.params.style_type, r.params.lighting])
                       .filter(Boolean)
                       .map((value) => cleanLabel(String(value)))
                       .join(" · ") || "参数快照"}
@@ -792,15 +964,15 @@ export default function GeneratePage() {
               <GenerateStepCard
                 step={2}
                 title="场景"
-                summary={[
+                summary={resurfacing ? `原款家具换饰面 · ${roomImg?.name || "待上传家具原图"}` : isCabinet ? `橱柜 / 家具 · ${params.cabinet?.mode === "单件家具" ? params.cabinet.kind || "餐边柜" : params.cabinet?.mode || "新建厨房"} · ${params.cabinet?.style_source === "识别" && params.cabinet.style_brief?.trim() ? "识别风格" : params.cabinet?.style || "不限定风格"}` : [
                   params.workflow_mode.split(" (")[0],
                   isFreeMode ? `${freeImages.length} 张素材` : params.cn_mode ? params.cn_room_type : params.room_type,
                   params.style_type,
                   params.lighting,
-                  params.angle,
+                  isSphereMode ? "同球心六面" : params.angle,
                 ].filter(Boolean).map((value) => cleanLabel(String(value).split(" (")[0])).join(" · ")}
                 open={openStep === 2}
-                complete={isFreeMode ? !!freePrompt.trim() && freeImages.length > 0 : true}
+                complete={isFreeMode ? !!freePrompt.trim() && freeImages.length > 0 : !needsOriginal || !!roomImg}
                 onToggle={() => setOpenStep((step) => step === 2 ? 0 : 2)}
               >
                 <ParamsForm
@@ -809,6 +981,10 @@ export default function GeneratePage() {
                   onParams={updateParams}
                   refValue={refImg}
                   onRefPick={setRefImg}
+                  furniturePhoto={furniturePhoto}
+                  onFurniturePhoto={setStylePhoto}
+                  recognizeStyle={recognizeStyle}
+                  styleBusy={styleBusy}
                   roomValue={roomImg}
                   onRoomPick={setRoomImg}
                   freePrompt={freePrompt}
@@ -820,9 +996,11 @@ export default function GeneratePage() {
               <GenerateStepCard
                 step={3}
                 title="输出"
-                summary={`${outputLabel || "未选择模型"} · ${params.resolution || options.resolutions[0]} · ${(params.aspect_ratio || options.aspect_ratios[0]).split(" (")[0]}`}
+                summary={isSphereMode
+                  ? "B2 + GPT Image 2 · 3×2 六面图集 · 3840×1920 ERP"
+                  : `${outputLabel || "未选择模型"} · ${[...new Set(modelTargets.map((key) => outputSize(key, params)))].join("/") || "—"} · ${resurfacing ? "匹配原图" : (params.aspect_ratio || options.aspect_ratios[0]).split(" (")[0]}`}
                 open={openStep === 3}
-                complete={modelTargets.length > 0}
+                complete={isSphereMode || modelTargets.length > 0}
                 onToggle={() => setOpenStep((step) => step === 3 ? 0 : 3)}
               >
                 <OutputForm
@@ -848,26 +1026,26 @@ export default function GeneratePage() {
           <button
             onClick={generate}
             disabled={
-              submitting ||
+              submitting || (resurfacing && (!options?.furniture_resurface || !roomImg)) || styleBusy || (!isSphereMode && (!modelTargets.length || modelTargets.some(k => options?.unavailable_models?.includes(k)))) ||
               (isFreeMode ? !freePrompt.trim() || freeImages.length === 0 : !floor)
             }
             className="flex h-[46px] flex-1 items-center justify-center gap-2 rounded-xl bg-primary text-[14.5px] font-bold text-primary-foreground shadow-[0_6px_16px_rgba(193,95,60,.32)] transition hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Sparkles size={18} strokeWidth={2.2} />
-            {submitting ? "提交中…" : isFreeMode ? "生成图片" : "生成效果图"}
+            {submitting ? "提交中…" : isFreeMode ? "生成图片" : isSphereMode ? "生成球面 VR" : `生成效果图 · ${modelTargets.length} 张`}
           </button>
-          {!isFreeMode && (<>
+          {!isFreeMode && !isSphereMode && (<>
           <button
             onClick={runPreview}
-            disabled={!floor || previewOpen}
-            title="用 Nano Banana 2 Lite 出一张 1K 快速预览（几秒、便宜），满意再点「生成效果图」出 4K"
+            disabled={!floor || previewOpen || styleBusy || (resurfacing && (!options?.furniture_resurface || !roomImg))}
+            title="用 Nano Banana 2 Lite 出一张 1K 快速预览（几秒、便宜），满意再点「生成效果图」按所选画质出图"
             className="h-[46px] flex-none rounded-xl border border-border bg-card px-[15px] text-[13px] font-bold text-secondary-foreground transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
             <span className="inline-flex items-center gap-1.5"><Eye size={15} />预览</span>
           </button>
           <button
             onClick={openBatch}
-            disabled={!floor || !options || params.workflow_mode.includes("墙板")}
+            disabled={styleBusy || (resurfacing ? !roomImg || !options?.furniture_resurface : !floor) || !options || params.workflow_mode.includes("墙板") || !modelTargets.length || modelTargets.some(k => options?.unavailable_models?.includes(k))}
             title={
               params.workflow_mode.includes("墙板")
                 ? "墙板模式不支持批量"
@@ -877,14 +1055,16 @@ export default function GeneratePage() {
             }
             className="h-[46px] flex-none rounded-xl border border-border bg-card px-[18px] text-[13.5px] font-bold text-secondary-foreground transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <span className="inline-flex items-center gap-1.5"><Grid2X2 size={15} />批量</span>
+            <span className="inline-flex items-center gap-1.5"><Grid2X2 size={15} />{resurfacing ? "批量换色" : "批量"}</span>
           </button>
           </>)}
           </div>
           <div className="truncate text-center text-[11px] text-muted-foreground">
-            {params.workflow_mode.includes("Omakase")
-              ? "Omakase 可按同一场景批量替换多块地板"
-              : `${outputLabel || "选择模型"} 并行 · 正式出图速度取决于所选 API · 1K 预览通常更快`}
+            {isSphereMode
+              ? "先确认 B2 + GPT Image 2 两次付费调用，再自动拆六面并合成 360° VR"
+              : params.workflow_mode.includes("Omakase")
+                ? "Omakase 可按同一场景批量替换多块地板"
+                : `${outputLabel || "选择模型"} · ${estimate(1)}（按成功图）`}
           </div>
         </div>
       </section>
@@ -916,7 +1096,7 @@ export default function GeneratePage() {
             <button
               onClick={() =>
                 api
-                  .clearCompleted()
+                  .clearCompleted(isCabinet)
                   .then((r) => toast.success(`已清除 ${r.cleared} 个已完成`))
                   .then(() => api.listJobs(50).then(setJobs))
                   .catch((e) => toast.error((e as Error).message))
@@ -928,14 +1108,14 @@ export default function GeneratePage() {
             <button
               onClick={() =>
                 api
-                  .cancelAll()
+                  .cancelAll(isCabinet)
                   .then((r) => toast.success(`已停止 ${r.stopped} 个`))
                   .then(() => api.listJobs(50).then(setJobs))
                   .catch((e) => toast.error((e as Error).message))
               }
               className="h-[30px] rounded-lg border border-border bg-card px-2.5 text-[12px] font-semibold text-destructive hover:bg-destructive-soft"
             >
-              全部停止
+              {isCabinet ? "停止橱柜/家具任务" : "全部停止"}
             </button>
           </div>
         </div>
@@ -958,19 +1138,20 @@ export default function GeneratePage() {
         )}
 
         <div className="flex-1 overflow-y-auto px-[22px] py-[18px] max-[1080px]:px-4 max-[1080px]:py-4">
-          {jobs.length === 0 ? (
+          {visibleJobs.length === 0 ? (
             <div className="flex min-h-full flex-col items-center justify-center gap-5 px-6 py-8 text-center">
               <div className="flex size-16 items-center justify-center rounded-[20px] bg-accent text-accent-foreground">
                 <Sparkles size={29} strokeWidth={1.8} />
               </div>
               <div>
                 <div className="text-[16px] font-extrabold text-foreground">
-                  {!floor ? "从一块地板小样开始" : "参数已就绪，开始第一批出图"}
+                  {resurfacing ? (!roomImg ? "请先在场景中上传家具原图" : "选择单张小样或批量换色") : !floor ? (isCabinet ? "从一块家具饰面小样开始" : "从一块产品小样开始") : "参数已就绪，开始第一批出图"}
                 </div>
                 <p className="mt-2 max-w-[430px] text-[12.5px] leading-[1.8] text-muted-foreground">
-                  {!floor
+                  {resurfacing ? "上传家具原图和饰面小样。使用批量换色，可为同一件家具一次选择多种饰面。" : isCabinet ? params.cabinet?.mode === "原图换饰面" ? "上传饰面小样和厨房原图，指定要替换的柜体范围。请先检查门缝、五金和饰面纹理。" : "选择家具风格，或上传参考照片识别设计特征。产品的花色与纹理以饰面小样为准。"
+                    : !floor
                     ? "上传产品小样后，系统会自动识别色调并推荐场景配方。三步完成配置，结果会实时出现在这里。"
-                    : "确认左侧场景和输出参数，点击生成效果图；B2 与 Pro 可以并行提交。"}
+                    : "确认左侧场景和输出参数，点击生成效果图；可同时选择多个模型对比。"}
                 </p>
               </div>
               <div className="flex max-w-full flex-wrap justify-center gap-2.5">
@@ -991,13 +1172,13 @@ export default function GeneratePage() {
                   className="inline-flex h-10 items-center gap-2 rounded-[10px] bg-primary px-5 text-[13px] font-bold text-primary-foreground shadow-[0_6px_16px_rgba(193,95,60,.25)] hover:bg-primary-hover"
                 >
                   <Upload size={15} />
-                  上传地板小样
+                  上传产品小样
                 </button>
               )}
             </div>
           ) : (
             <div className="grid items-start gap-4 [grid-template-columns:repeat(auto-fill,minmax(320px,1fr))] max-[1100px]:[grid-template-columns:1fr]">
-              {jobs.map((j) => (
+              {visibleJobs.map((j) => (
                 <JobCard
                   key={j.job_id}
                   initial={j}
@@ -1012,18 +1193,28 @@ export default function GeneratePage() {
       </section>
 
       {/* 批量：多房间 × 同地板 ｜ 多地板 × 同场景 */}
-      <Dialog open={batchOpen} onOpenChange={setBatchOpen}>
+      <Dialog open={batchOpen} onOpenChange={open => {if (!uploadingFinishes && !batchSubmitting) setBatchOpen(open);}}>
         <DialogContent className="max-w-[min(92vw,560px)] rounded-[18px]">
           <div className="space-y-4">
             <div>
-              <div className="text-[15.5px] font-bold">批量生成</div>
+              <div className="text-[15.5px] font-bold">{resurfacing ? "同款家具 · 批量换色" : "批量生成"}</div>
               <div className="mt-0.5 text-[12px] text-muted-foreground">
                 {batchTab === "rooms"
                   ? "同一地板 × 多个房间类型，一次性提交"
-                  : "同一场景参数 × 多块地板小样（客户选款对比），逐板自动识色"}
+                  : resurfacing ? "每个花色均使用同一张家具原图，结果独立保存。" : "同一场景参数 × 多块产品小样"}
               </div>
             </div>
-            {!params.workflow_mode.includes("Omakase") && (
+            {resurfacing && roomImg && <div className="flex items-center gap-3 rounded-lg bg-panel p-3">
+              <img src={api.imgUrl(roomImg.thumb)} alt="家具原图" className="size-14 rounded object-contain" />
+              <div className="min-w-0 flex-1 truncate text-xs">家具原图 · {roomImg.name}</div>
+              <label className="cursor-pointer rounded-lg bg-primary px-3 py-2 text-xs font-bold text-primary-foreground">
+                {uploadingFinishes ? "上传中…" : "添加多张饰面小样"}
+                <input type="file" multiple accept="image/jpeg,image/png,image/webp" className="hidden"
+                  disabled={uploadingFinishes || batchSubmitting}
+                  onChange={e => { void uploadFinishes(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+              </label>
+            </div>}
+            {!isCabinet && !params.workflow_mode.includes("Omakase") && (
               <Segmented
                 value={batchTab}
                 onChange={setBatchTab}
@@ -1060,7 +1251,7 @@ export default function GeneratePage() {
               <div className="max-h-[320px] overflow-y-auto pt-1">
                 {recentFloors.length === 0 ? (
                   <div className="py-6 text-center text-[12.5px] text-muted-foreground">
-                    没有最近小样 · 请先在生成页上传地板图
+                    {resurfacing ? "点击上方按钮，可一次选择多个花色" : "没有最近小样 · 请先在生成页上传产品小样"}
                   </div>
                 ) : (
                   <div className="grid grid-cols-5 gap-[9px]">
@@ -1131,7 +1322,7 @@ export default function GeneratePage() {
 
             <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
               <div className="min-w-0 text-[11.5px] leading-relaxed text-muted-foreground">
-                将提交 {batchTab === "rooms" ? batchRooms.length : batchFloors.length} 个任务 × {modelTargets.length} 模型 = {(batchTab === "rooms" ? batchRooms.length : batchFloors.length) * modelTargets.length} 张起
+                将提交 {batchTab === "rooms" ? batchRooms.length : batchFloors.length} 个任务 × {modelTargets.length} 模型 = {(batchTab === "rooms" ? batchRooms.length : batchFloors.length) * modelTargets.length} 张起 · {estimate(batchTab === "rooms" ? batchRooms.length : batchFloors.length)}
               </div>
               <div className="flex flex-none gap-2">
                 <button onClick={() => setBatchOpen(false)} className="h-[38px] rounded-[10px] border border-border bg-card px-4 text-[13px] font-semibold text-secondary-foreground hover:bg-accent">
@@ -1142,7 +1333,7 @@ export default function GeneratePage() {
                   disabled={
                     (batchTab === "rooms"
                       ? batchRooms.length === 0
-                      : batchFloors.length === 0) || batchSubmitting
+                      : batchFloors.length === 0) || uploadingFinishes || batchSubmitting
                   }
                   className="h-[38px] rounded-[10px] bg-primary px-5 text-[13.5px] font-bold text-primary-foreground hover:bg-primary-hover disabled:opacity-50"
                 >
@@ -1154,6 +1345,20 @@ export default function GeneratePage() {
         </DialogContent>
       </Dialog>
 
+      {directPaidOpen && floor && (
+        <DirectPanoramaPaidDialog
+          open
+          onOpenChange={setDirectPaidOpen}
+          imagePath={floor.path}
+          roomReferencePath={roomImg?.path || ""}
+          params={params}
+          onCommitted={(job) => {
+            setJobs((current) => [job, ...current.filter((row) => row.job_id !== job.job_id)]);
+            setDirectPaidOpen(false);
+          }}
+        />
+      )}
+
       {/* 快速预览（NB2 Lite · 1K） */}
       <Dialog open={previewOpen} onOpenChange={closePreview}>
         <DialogContent className="max-w-[720px]">
@@ -1161,7 +1366,7 @@ export default function GeneratePage() {
             <div>
               <div className="text-[15.5px] font-bold">快速预览 · 1K 草稿</div>
               <div className="mt-0.5 text-[12px] text-muted-foreground">
-                Nano Banana 2 Lite · 满意就关掉点「生成效果图」出 4K
+                Nano Banana 2 Lite · 满意就关掉点「生成效果图」按所选画质出图
               </div>
             </div>
 
@@ -1232,7 +1437,7 @@ export default function GeneratePage() {
               </div>
               {!recipeDlg.id && (
                 <div className="mt-0.5 text-[12px] text-muted-foreground">
-                  保存当前全部场景参数（不含地板图与识色色调），下次一键套用
+                  {isCabinet ? "保存家具风格、饰面及构图参数，不保存图片。" : "保存当前全部场景参数（不含地板图与识色色调），下次一键套用"}
                 </div>
               )}
             </div>

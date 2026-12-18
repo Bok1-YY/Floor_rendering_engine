@@ -168,6 +168,10 @@ def test_image_model_defaults_use_stable_ids():
     assert config.GEMINI_MODEL_MAP == {
         "Nano Banana 2": "gemini-3.1-flash-image",
         "Nano Banana Pro": "gemini-3-pro-image",
+        "Nano Banana 3": "gemini-nano-banana-3",
+        "Nano Banana 2.1": "gemini-nano-banana-2.1",
+        "Nano Banana 2 Lite": "gemini-3.1-flash-lite-image",
+        "Nano Banana": "gemini-2.5-flash-image",
     }
     assert config.FAL_MODEL_MAP["gemini-3.1-flash-image"].endswith(
         "/nano-banana-2/edit"
@@ -309,6 +313,9 @@ def test_connection_check_includes_all_production_model_endpoints(monkeypatch):
         "gemini-3.1-flash-image",
         "gemini-3-pro-image",
         "gemini-3.1-flash-lite-image",
+        "gemini-nano-banana-3",
+        "gemini-nano-banana-2.1",
+        "gemini-2.5-flash-image",
     ]
     assert "Omakase/电影规划 [gemini-3.6-flash]" in result
     assert "Pro [gemini-3-pro-image]" in result

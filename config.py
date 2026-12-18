@@ -79,6 +79,10 @@ _build_theme_css = build_theme_css
 GEMINI_MODEL_MAP = {
     "Nano Banana 2":  "gemini-3.1-flash-image",
     "Nano Banana Pro": "gemini-3-pro-image",
+    "Nano Banana 3": "gemini-nano-banana-3",
+    "Nano Banana 2.1": "gemini-nano-banana-2.1",
+    "Nano Banana 2 Lite": "gemini-3.1-flash-lite-image",
+    "Nano Banana": "gemini-2.5-flash-image",
 }
 
 # Google Preview → Stable 兼容别名。新任务只使用右侧稳定 ID；左侧仅用于读取旧配置、
@@ -88,20 +92,47 @@ LEGACY_IMAGE_MODEL_ALIASES = {
     "gemini-3-pro-image-preview": "gemini-3-pro-image",
 }
 
-# ── Nano Banana 2 Lite（Gemini 3.1 Flash-Lite Image）——「快速预览/草稿」专用 ──
-# 特意【不】放进 GEMINI_MODEL_MAP：它不是 B2/Pro 的平级生产模型。
-# 约束：只出 1K，不作为 B2/Pro 的 4K 交付模型；当前预览管线仍刻意恒走 Google 直连，
-# 不参与 Fal 自动转线，保持快速预览与正式队列解耦。
-LITE_PREVIEW_MODEL = "gemini-3.1-flash-lite-image"
+# 快速预览仍走独立的 Google 直连队列。
+LITE_PREVIEW_MODEL = GEMINI_MODEL_MAP["Nano Banana 2 Lite"]
 
 # ── Fal 路由模型映射 ────────────────────────────────────────────
 # 把同一批 Nano Banana 模型改走 Fal 的图生图(/edit)端点：同模型、保真/4K 不变，
 # 只换更稳的线路(国内→Fal→Google)。key = 上面 GEMINI_MODEL_MAP 里的 Gemini model_id，
 # value = Fal endpoint id。可在 engine_config.json 的 "fal_model_map" 里覆盖。
 FAL_MODEL_MAP = {
+    "gemini-nano-banana-3": "google/nano-banana-3/edit",
+    "gemini-nano-banana-2.1": "google/nano-banana-2.1/edit",
+    "gemini-3.1-flash-lite-image": "google/nano-banana-2-lite/edit",
+    "gemini-2.5-flash-image": "fal-ai/nano-banana/edit",
     "gemini-3.1-flash-image": "fal-ai/nano-banana-2/edit",   # Nano Banana 2
     "gemini-3-pro-image":     "fal-ai/nano-banana-pro/edit",  # Nano Banana Pro
 }
+
+# ── GPT Image 2(OpenAI,经 fal 托管端点)── 定点球面全景 P0 专用 ──
+# 固定 snapshot 锁模型版本(文档 §6.2:避免 alias 更新影响 A/B)。
+# 3840×1920 属 experimental 档位,基准阶段若质量/稳定性不达标按文档 §12 停止规则转 P2。
+GPT_IMAGE_2_MODEL = "gpt-image-2-2026-04-21"
+# fal 官方 GPT Image 2 图像编辑端点。文本生图端点没有 image_urls 编辑合同，
+# 这里必须固定使用 /edit；provider 账本会记录该实际端点且不宣称 snapshot lock。
+FAL_GPT_IMAGE_2_ENDPOINT = "openai/gpt-image-2/edit"
+# OpenAI 显式直连端点(requests + bearer,不加 SDK)；绝不作为 fal 超时后的自动 fallback。
+OPENAI_IMAGE_EDITS_URL = "https://api.openai.com/v1/images/edits"
+# 整张 ERP 编辑约束:长边 ≤3840、2:1、两边 16 的倍数、总像素 ≤8,294,400。
+GPT_IMAGE_2_ERP_SIZE = "3840x1920"
+GPT_IMAGE_2_ERP_WIDTH = 3840
+GPT_IMAGE_2_ERP_HEIGHT = 1920
+
+# FLUX.1 Control LoRA Canny（fal）— 结构受控的 ERP 质感生成。
+# provider 画布在左右各带 64px 的环形邻域，中央 1408x704 才是最终 ERP；这样
+# -180/+180 经度在扩散时彼此可见。结果裁掉 gutter 后确定性放大到 3840x1920，
+# 继续交给同一套 P0 球面/结构门禁，不能因为换模型而降低验收标准。
+FAL_FLUX_CANNY_ERP_ENDPOINT = "fal-ai/flux-control-lora-canny/image-to-image"
+FLUX_CANNY_ERP_MODEL = "flux-control-lora-canny"
+FLUX_CANNY_ERP_CORE_WIDTH = 1408
+FLUX_CANNY_ERP_CORE_HEIGHT = 704
+FLUX_CANNY_ERP_GUTTER_PX = 64
+FLUX_CANNY_ERP_PROVIDER_WIDTH = FLUX_CANNY_ERP_CORE_WIDTH + 2 * FLUX_CANNY_ERP_GUTTER_PX
+FLUX_CANNY_ERP_PROVIDER_HEIGHT = FLUX_CANNY_ERP_CORE_HEIGHT
 
 # 生图线路：'google' = 直连 Google AI Studio(默认)；'fal' = 走 Fal 路由
 DEFAULT_IMAGE_PROVIDER = "google"
@@ -257,8 +288,8 @@ DEFAULT_INPAINT_ADD_MODEL = "flux-fill"
 # qwen-inpaint 只在『添加』列表：2026-07 实测它做移除不行——其 inpaint 管线强条件于
 # 原图内容，mask 区物体会被原样重绘（strength=1.0、红标法、remove-element LoRA 均失败）；
 # 做『添加』(描述新内容)则是它的正常用法。
-INPAINT_REMOVE_MODELS = ("bria-eraser", "finegrain-eraser", "lama", "flux-fill", "gemini-mark")
-INPAINT_ADD_MODELS = ("flux-fill", "qwen-inpaint", "gemini-mark")
+INPAINT_REMOVE_MODELS = ("bria-eraser", "finegrain-eraser", "lama", "flux-fill", "gemini-mark", "banana-mask")
+INPAINT_ADD_MODELS = ("flux-fill", "qwen-inpaint", "gemini-mark", "banana-mask")
 
 
 def get_inpaint_models() -> dict:

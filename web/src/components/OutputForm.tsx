@@ -1,7 +1,8 @@
 "use client";
 
+import { names, sizes, outputSize } from "@/lib/banana";
 import { useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Cuboid, Globe2, Sparkles } from "lucide-react";
 import type { GenParams, ModelKey, OptionsView, SDOptions } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
@@ -61,71 +62,153 @@ export function OutputForm({
   onModelTargets: (models: ModelKey[]) => void;
   onSDOptions: (patch: Partial<SDOptions>) => void;
 }) {
+  const [saved, setSaved] = useState<null | Pick<GenParams, "resolution" | "output_sizes"> & {keys: ModelKey[]}>(() => {
+    try {
+      const data = JSON.parse(localStorage.getItem("floor.banana.preset") || "null");
+      return Array.isArray(data?.keys) && data.keys.every((k: string) => Object.hasOwn(names,k)) ? data : null;
+    } catch { return null; }
+  });
+  const lockedPhoto = params.workflow_mode.includes("橱柜") && params.cabinet?.mode === "原款家具换饰面";
   const [sdOpen, setSdOpen] = useState(false);
   const isFree = params.workflow_mode.includes("自由创作");
+  const hideSD = isFree || params.workflow_mode.includes("橱柜");
+  const isSphere = params.workflow_mode.includes("球面效果图");
 
+  const unavailable = (key: ModelKey) => options.unavailable_models?.includes(key) ||
+    (key === "sd35" && (!sdEnabled || !params.workflow_mode.includes("纯效果图")));
+  const modelCard = (key: ModelKey) => {
+    const active = modelTargets.includes(key);
+    const reason = unavailable(key) ? key === "sd35" ? "仅限启用 SD 的纯效果图" : "请切换 Google 直连" : "";
+    return (
+      <button key={key} type="button" aria-pressed={active} title={reason || names[key]}
+        disabled={!!reason && !active} onClick={() => toggleModel(key)}
+        className={cn("flex min-w-0 items-center justify-between gap-1 rounded-xl border px-2.5 py-2.5 text-xs font-semibold transition-colors disabled:opacity-50",
+          active ? "border-primary bg-primary-soft text-accent-foreground" : "bg-card hover:bg-accent",
+          key === "sd35" && "col-span-2")}>
+        <span className="text-left">{active && "✓ "}{names[key]}</span>
+        <span className="text-[10px] font-medium text-muted-foreground">{reason ? "不可用" : (sizes(key).length === 1 ? "仅 " : "最高 ") + sizes(key).at(-1)}</span>
+      </button>
+    );
+  };
+  const presets: [string, ModelKey[]][] = [
+    ["日常", ["b2", "pro"]], ["新版", ["b3", "b21"]], ["精细", ["b3", "pro"]],
+    ["四模对比", ["b3", "b21", "pro", "b2"]],
+  ];
+  const allowed = options.resolutions.filter(size => modelTargets.some(k => sizes(k).includes(size)));
   const toggleModel = (key: ModelKey) => {
     const selected = modelTargets.includes(key);
     const disabled = key === "sd35" && !selected && (!sdEnabled || !params.workflow_mode.includes("纯效果图"));
     if (disabled) return;
-    onModelTargets(selected ? modelTargets.filter((model) => model !== key) : [...modelTargets, key]);
+    const next = selected ? modelTargets.filter((model) => model !== key) : [...modelTargets, key];
+    if (params.resolution === "8K" && !next.includes("b3")) onParams({resolution: "4K"});
+    onModelTargets(next);
   };
+
+  if (isSphere) {
+    return (
+      <div className="space-y-3">
+        <div className="rounded-xl border border-primary/35 bg-primary-soft p-3.5">
+          <div className="flex items-start gap-3">
+            <div className="flex size-10 flex-none items-center justify-center rounded-xl bg-primary text-primary-foreground">
+              <Globe2 size={19} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[13px] font-extrabold text-foreground">双引擎球面候选</div>
+              <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
+                B2 与 GPT Image 2 各生成一张同球心 3×2 六面图集，再由本地算法拆成六面并合成全景。
+              </p>
+            </div>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+              <div className="flex items-center gap-1.5 text-[11.5px] font-bold"><Sparkles size={13} />B2</div>
+              <div className="mt-1 text-[10.5px] text-muted-foreground">六面图集候选 A</div>
+            </div>
+            <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+              <div className="flex items-center gap-1.5 text-[11.5px] font-bold"><Sparkles size={13} />GPT Image 2</div>
+              <div className="mt-1 text-[10.5px] text-muted-foreground">六面图集候选 B</div>
+            </div>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-[11px]">
+          <div className="rounded-xl border border-border bg-card px-3 py-2.5">
+            <div className="flex items-center gap-1.5 font-bold text-secondary-foreground"><Cuboid size={13} />中间格式</div>
+            <div className="mt-1 leading-relaxed text-muted-foreground">3×2 · 六个 90° 方向</div>
+          </div>
+          <div className="rounded-xl border border-border bg-card px-3 py-2.5">
+            <div className="flex items-center gap-1.5 font-bold text-secondary-foreground"><Globe2 size={13} />最终交付</div>
+            <div className="mt-1 leading-relaxed text-muted-foreground">3840×1920 · 2:1 ERP</div>
+          </div>
+        </div>
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          此模式的引擎、图集比例和 ERP 尺寸为固定合同；点击生成后会先显示费用与两次调用上限，确认后才提交。
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-[14px]">
-      <div>
-        <div className="mb-[7px] text-[11.5px] font-semibold text-muted-foreground">模型线路</div>
-        <div className={cn("grid gap-2", isFree ? "grid-cols-2" : "grid-cols-3")}>
-          {([[
-            "b2", "B2",
-          ], ["pro", "Pro"], ["sd35", "SD 3.5"]] as const)
-            .filter(([key]) => !isFree || key !== "sd35")
-            .map(([key, label]) => {
-              const active = modelTargets.includes(key);
-              const disabled = key === "sd35" && !active && (!sdEnabled || !params.workflow_mode.includes("纯效果图"));
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => toggleModel(key)}
-                  title={disabled ? (!sdEnabled ? "请先在设置中启用 SD 3.5" : "SD 3.5 当前仅支持纯效果图") : `选择 ${label}`}
-                  className={cn(
-                    "h-10 rounded-[10px] border text-[12.5px] font-bold transition-colors",
-                    active
-                      ? "border-primary bg-primary-soft text-accent-foreground"
-                      : "border-border bg-card text-secondary-foreground hover:bg-accent",
-                    disabled && "cursor-not-allowed opacity-45",
-                  )}
-                >
-                  {active ? `✓ ${label}` : label}
-                </button>
-              );
-            })}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between text-xs font-semibold">
+          <span>Nano Banana · 可多选</span><span className="text-muted-foreground">已选 {modelTargets.length} 个</span>
         </div>
-        <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-          {isFree
-            ? "B2 / Pro 会收到完全相同的自由指令与图片顺序。"
-            : "可同时选择多个模型并行生成；SD 3.5 使用独立提示词与地板参考图。"}
-        </p>
+        <div className="flex flex-wrap gap-1.5">
+          {presets.map(([label, keys]) => <button key={label} type="button" disabled={keys.some(unavailable)}
+            onClick={() => { onModelTargets(keys); onParams({output_sizes: undefined, resolution: keys.includes("b3") ? params.resolution : "4K"}); }}
+            className="rounded-full bg-muted px-2.5 py-1 text-[11px] font-medium hover:bg-accent disabled:opacity-40">{label}</button>)}
+        </div>
+        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+          {saved && !(hideSD && saved.keys.includes("sd35")) && <button type="button" disabled={saved.keys.some(unavailable)} className="disabled:opacity-50"
+            onClick={() => {onModelTargets(saved.keys); onParams({output_sizes:saved.output_sizes, resolution:saved.resolution});}}>
+            我的组合 · {saved.keys.length} 个
+          </button>}
+          <button type="button" className="ml-auto disabled:opacity-50" disabled={!modelTargets.length || modelTargets.some(unavailable)}
+            onClick={() => {
+              const entry = {keys:modelTargets, resolution:params.resolution,output_sizes:params.output_sizes};
+              setSaved(entry);
+              try { localStorage.setItem("floor.banana.preset",JSON.stringify(entry)); } catch { /* session only */ }
+            }}>{saved ? "更新我的组合" : "保存当前组合"}</button>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {(["b3","b21","pro","b2","lite","b1"] as ModelKey[]).map(modelCard)}
+          {!hideSD && modelCard("sd35")}
+        </div>
+        {!options.furniture_resurface ? <p role="status" className="rounded-lg bg-primary-soft p-2 text-xs">
+          后端仍为旧版本，请重启 Floor Engine。重启后将自动更新可选模型。
+        </p> : !!options.unavailable_models?.length && <p className="text-xs text-muted-foreground">当前 Fal 线路仅开放已配置端点的模型，其他型号可切换 Google 直连。</p>}
       </div>
 
       <div className="grid grid-cols-2 gap-[11px]">
-        <OutputField
+        {lockedPhoto ? <div className="text-xs text-muted-foreground">画面比例
+          <div className="mt-1.5 rounded-lg border bg-muted p-2">匹配家具原图</div>
+        </div> : <OutputField
           label="画面比例"
           value={params.aspect_ratio || options.aspect_ratios[0]}
           options={options.aspect_ratios}
           onChange={(aspect_ratio) => onParams({ aspect_ratio })}
-        />
+        />}
         <OutputField
           label="画质"
-          value={params.resolution || options.resolutions[0]}
-          options={options.resolutions}
-          onChange={(resolution) => onParams({ resolution })}
+          value={params.output_sizes ? "分别设置" : allowed.includes(params.resolution || "4K") ? params.resolution || "4K" : allowed.at(-1) || "4K"}
+          options={allowed.length ? [...allowed, "分别设置"] : options.resolutions}
+          onChange={(resolution) => onParams(resolution === "分别设置" ? {output_sizes: {}} : { resolution, output_sizes: undefined })}
         />
       </div>
 
-      {modelTargets.includes("sd35") && (
+      {modelTargets.length > 0 && <div className="space-y-1.5 rounded-xl bg-muted/60 p-2.5 text-[11.5px]">
+        <div className="font-semibold">预计生成 {modelTargets.length} 张 · 各模型分别计费</div>
+        {modelTargets.map(key => <div key={key} className="flex items-center justify-between">
+          <span>{names[key]}</span>
+          {unavailable(key) ? <button type="button" onClick={() => toggleModel(key)}>不可用 · 移除</button>
+            : params.output_sizes && sizes(key).length > 1 ?
+            <select aria-label={names[key] + " 画质"} className="rounded-md border bg-card px-2 py-1"
+              value={outputSize(key, params)} onChange={e => onParams({output_sizes: {...params.output_sizes, [key]: e.target.value}})}>
+              {sizes(key).map(size => <option key={size}>{size}</option>)}
+            </select> : <span>{outputSize(key,params)}</span>}
+        </div>)}
+      </div>}
+      {!hideSD && modelTargets.includes("sd35") && (
         <div className="overflow-hidden rounded-xl border border-border bg-panel">
           <button
             type="button"
